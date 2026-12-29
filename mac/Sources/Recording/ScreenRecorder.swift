@@ -58,6 +58,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
                     self.phase = .countdown(n)
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
+                try Task.checkCancellation()
                 self.pendingFinish = onFinished
                 try await self.begin()
             } catch is CancellationError {
@@ -67,7 +68,6 @@ final class ScreenRecorder: NSObject, ObservableObject {
             } catch {
                 self.pendingFinish = nil
                 self.teardown()
-                if let folder = self.folder { Self.removeIfEmpty(folder) }
                 self.phase = .failed(error.localizedDescription)
                 onFinished(.failure(error))
             }
@@ -252,11 +252,10 @@ final class ScreenRecorder: NSObject, ObservableObject {
         telemetry = nil
         countdownTask = nil
         startedAt = nil
-    }
-
-    static func removeIfEmpty(_ folder: URL) {
-        let items = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? ["?"]
-        if items.isEmpty { try? FileManager.default.removeItem(at: folder) }
+        // rmdir 只删除空目录，保留所有已写入素材。
+        if let folder { _ = rmdir(folder.path) }
+        folder = nil
+        videoURL = nil
     }
 
     static func ownApplication() async throws -> SCRunningApplication? {

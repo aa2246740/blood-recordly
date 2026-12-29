@@ -39,6 +39,7 @@ struct StudioProject: Equatable {
     static let fileExtension = "duojing"
     static let defaultTop = "#4657BA"
     static let defaultBottom = "#181531"
+    static let maxSeconds = 86_400.0
 
     var inputURL: URL
     var traceURL: URL?
@@ -71,23 +72,27 @@ struct StudioProject: Equatable {
 
     // MARK: 规范化
 
+    private static func time(_ value: Double) -> Double {
+        clamp(value.isFinite ? value : 0, 0, maxSeconds)
+    }
+
     /// 把所有字段钳制到格式允许的范围内。
     mutating func normalize() {
         speed = Self.clamp(speed.isFinite ? speed : 1, 0.25, 4)
         fps = Self.clamp(fps, 1, 60)
         width = width <= 0 ? 0 : Self.clamp(width - width % 2, 16, 8192)
         zoom = Self.clamp(zoom, 100, 400)
-        padding = max(0, padding)
-        radius = max(0, radius)
+        padding = Self.clamp(padding, 0, 8192)
+        radius = Self.clamp(radius, 0, 8192)
         smoothing = Self.clamp(smoothing, 0, 95)
-        start = max(0, start.isFinite ? start : 0)
-        end = max(0, end.isFinite ? end : 0)
+        start = Self.time(start)
+        end = Self.time(end)
         if end > 0 && end <= start { end = 0 }
         top = Self.normalizedColor(top) ?? Self.defaultTop
         bottom = Self.normalizedColor(bottom) ?? Self.defaultBottom
         manual = manual.compactMap { m in
             var m = m
-            m.start = max(0, m.start); m.end = max(0, m.end)
+            m.start = Self.time(m.start); m.end = Self.time(m.end)
             guard m.end > m.start else { return nil }
             m.x = Self.clamp(m.x.isFinite ? m.x : 0.5, 0, 1)
             m.y = Self.clamp(m.y.isFinite ? m.y : 0.5, 0, 1)
@@ -95,7 +100,7 @@ struct StudioProject: Equatable {
         }.sorted { $0.start < $1.start }
         captions = captions.compactMap { c in
             var c = c
-            c.start = max(0, c.start); c.end = max(0, c.end)
+            c.start = Self.time(c.start); c.end = Self.time(c.end)
             guard c.end > c.start else { return nil }
             return c
         }.sorted { $0.start < $1.start }
@@ -110,6 +115,17 @@ struct StudioProject: Equatable {
 
     func outputDuration(sourceDuration: Double) -> Double {
         max(0, effectiveEnd(duration: sourceDuration) - start) / speed
+    }
+
+    /// 临时工程按毫秒写盘。按 studio_project.Clip 的帧数公式求最后一帧的源时间。
+    func previewTime(_ requested: Double, sourceDuration: Double) -> Double {
+        let first = Self.round3(start)
+        let end = Self.round3(self.end)
+        let stop = end > first ? (sourceDuration > 0 ? min(end, sourceDuration) : end) : sourceDuration
+        guard stop > first else { return first }
+        let speed = Self.round3(self.speed)
+        let lastIndex = max(0, ceil((stop - first) / speed * Double(fps) - 1e-6) - 1)
+        return Self.clamp(requested, first, first + lastIndex * speed / Double(fps))
     }
 
     func manualFocus(at t: Double) -> ManualFocus? { manual.first { $0.contains(t) } }
@@ -258,7 +274,7 @@ struct StudioProject: Equatable {
     }
     private static func int(_ v: Any?) -> Int? {
         guard let d = double(v), d.isFinite else { return nil }
-        return Int(d.rounded())
+        return Int(exactly: d.rounded())
     }
     private static func bool(_ v: Any?) -> Bool? {
         if let n = v as? NSNumber { return n.boolValue }

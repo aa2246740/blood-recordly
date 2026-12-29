@@ -65,7 +65,7 @@ struct StudioCLI {
 
     func previewArguments(script: URL, project: URL, output: URL, engine: RenderEngine, time: Double) -> [String] {
         [script.path, "preview", project.path, output.path, "--engine", engine.rawValue,
-         "--time", String(format: "%.3f", max(0, time))]
+         "--time", String(max(0, time))]
     }
 
     /// 渲染单帧，返回 PNG 数据。
@@ -96,7 +96,10 @@ struct StudioCLI {
         try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
         let ext = destination.pathExtension.lowercased() == "gif" ? "gif" : "mp4"
         let temp = destDir.appendingPathComponent(".双镜-导出中-\(UUID().uuidString.prefix(8)).\(ext)")
-        defer { try? fm.removeItem(at: temp) }
+        defer {
+            try? fm.removeItem(at: temp)
+            try? fm.removeItem(at: temp.appendingPathExtension("part").appendingPathExtension(ext))
+        }
         let r = try await runner.run(py, arguments: exportArguments(script: script, project: proj, output: temp, engine: engine),
                                      cwd: root, onLine: onLine)
         if r.cancelled { throw CancellationError() }

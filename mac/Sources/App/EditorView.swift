@@ -60,7 +60,7 @@ struct EditorView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             Button {
-                model.screen = .welcome
+                model.leaveEditor(for: .welcome)
             } label: { Image(systemName: "square.grid.2x2") }
                 .buttonStyle(.plain).foregroundStyle(Theme.muted)
             Text(model.projectURL?.deletingPathExtension().lastPathComponent ?? model.project?.inputURL.deletingPathExtension().lastPathComponent ?? "未命名")
@@ -159,9 +159,18 @@ struct EditorView: View {
             labeledSlider("结束（0 为片尾）", value: p.end, range: 0...max(0.01, model.sourceDuration), format: { $0 <= 0 ? "片尾" : TimeFormat.clock($0) })
             labeledSlider("速度", value: p.speed, range: 0.25...4, format: { String(format: "%.2f×", $0) })
             Stepper(value: p.fps, in: 1...60) { Text("帧率 \(p.wrappedValue.fps) fps").font(.system(size: 13)) }
-            Stepper(value: p.width, in: 0...3840, step: 2) {
-                Text(p.wrappedValue.width == 0 ? "宽度 原始" : "宽度 \(p.wrappedValue.width) px").font(.system(size: 13))
+            Picker("宽度", selection: p.width) {
+                Text("原始宽度").tag(0)
+                let widths = [640, 960, 1280, 1920, 2560, 3840]
+                ForEach(widths, id: \.self) { width in
+                    Text("\(width) px").tag(width)
+                }
+                let current = p.wrappedValue.width
+                if current > 0 && !widths.contains(current) {
+                    Text("\(current) px").tag(current)
+                }
             }
+            .pickerStyle(.menu)
         }
     }
 

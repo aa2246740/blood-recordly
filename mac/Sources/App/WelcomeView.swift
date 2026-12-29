@@ -19,7 +19,7 @@ struct WelcomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     DuoButton(title: "开始录制", systemImage: "record.circle", prominent: true, tint: Theme.orange) {
-                        model.screen = .record
+                        model.leaveEditor(for: .record)
                     }
                     DuoButton(title: "打开视频", systemImage: "film") { model.chooseVideo() }
                     DuoButton(title: "打开工程", systemImage: "folder") { model.chooseProject() }

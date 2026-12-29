@@ -17,7 +17,8 @@ final class ProcessRunner: @unchecked Sendable {
     func cancel() {
         lock.lock(); cancelled = true; let p = process; lock.unlock()
         guard let p, p.isRunning else { return }
-        p.terminate()
+        // studio.py 捕获 KeyboardInterrupt，并在 finally 中清理编码器和临时目录。
+        p.interrupt()
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
@@ -45,13 +46,6 @@ final class ProcessRunner: @unchecked Sendable {
             if !d.isEmpty { collector.appendErr(d) }
         }
 
-        let alreadyCancelled: Bool = lock.withLock {
-            if cancelled { return true }
-            process = p
-            return false
-        }
-        if alreadyCancelled { throw CancellationError() }
-
         let started = Date()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
@@ -70,11 +64,16 @@ final class ProcessRunner: @unchecked Sendable {
                         status: proc.terminationStatus, stdout: collector.outString, stderr: collector.errString,
                         cancelled: c, duration: Date().timeIntervalSince(started)))
                 }
-                do { try p.run() } catch {
+                do {
+                    try self.lock.withLock {
+                        if self.cancelled { throw CancellationError() }
+                        try p.run()
+                        self.process = p
+                    }
+                } catch {
                     p.terminationHandler = nil
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
-                    self.lock.lock(); self.process = nil; self.lock.unlock()
                     cont.resume(throwing: error)
                 }
             }

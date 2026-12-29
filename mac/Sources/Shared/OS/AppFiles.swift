@@ -63,7 +63,7 @@ enum AppFiles {
 enum TimeFormat {
     /// 01:02.35
     static func clock(_ s: Double) -> String {
-        guard s.isFinite else { return "--:--" }
+        guard s.isFinite, s <= StudioProject.maxSeconds else { return "--:--" }
         let t = max(0, s)
         let m = Int(t) / 60
         let sec = t - Double(m * 60)
@@ -71,7 +71,7 @@ enum TimeFormat {
     }
 
     static func short(_ s: Double) -> String {
-        guard s.isFinite else { return "--" }
+        guard s.isFinite, s <= StudioProject.maxSeconds else { return "--" }
         let t = max(0, s)
         if t < 60 { return String(format: "%.1f 秒", t) }
         return String(format: "%d 分 %02d 秒", Int(t) / 60, Int(t) % 60)

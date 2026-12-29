@@ -92,6 +92,24 @@ func testTrace() throws {
     Check.eq("归一化 y", n.y, 0.2)
 }
 
+func testProjectLimits() throws {
+    print("异常工程数值")
+    let input = """
+    {"input":"v.mp4","fps":1e300,"width":-1e300,"padding":1e18,"start":1e20,
+     "manual":[{"start":1,"end":1e20}],"captions":[{"start":0,"end":1e20,"text":"字幕"}]}
+    """
+    let p = try StudioProject.decode(Data(input.utf8), baseDirectory: FileManager.default.temporaryDirectory)
+    Check.eq("超大帧率使用默认值", p.fps, 30)
+    Check.eq("超大负宽度使用默认值", p.width, 0)
+    Check.eq("留白限制", p.padding, 8192)
+    Check.eq("工程时间上限", p.start, 86_400)
+    Check.eq("手动聚焦时间上限", p.manual.first?.end, 86_400)
+    Check.eq("字幕时间上限", p.captions.first?.end, 86_400)
+    Check.eq("超大时间不转整数", TimeFormat.clock(1e20), "--:--")
+    Check.eq("超大时长不转整数", TimeFormat.short(1e300), "--")
+    Check.eq("24 小时仍能显示", TimeFormat.clock(86_400), "1440:00.00")
+}
+
 func testMotion() {
     print("运镜")
     Check.eq("自动缩放起点", MotionTimeline.autoZoom(param: 175, ageMs: 0), 100)
@@ -152,7 +170,7 @@ func testCLIArguments() throws {
     Check.eq(
         "预览参数",
         cli.previewArguments(script: script, project: project, output: png, engine: .blood, time: 1.25),
-        [script.path, "preview", project.path, png.path, "--engine", "blood", "--time", "1.250"]
+        [script.path, "preview", project.path, png.path, "--engine", "blood", "--time", "1.25"]
     )
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sj-cli-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -164,6 +182,59 @@ func testCLIArguments() throws {
     let input = obj?["input"] as? String ?? ""
     Check.truth("临时工程用绝对路径", input.hasPrefix("/"), input)
     Check.eq("日志截取", StudioCLI.lastMeaningfulLines("a\n\nb\nc", count: 2), "b\nc")
+
+    let last = p.previewTime(2, sourceDuration: 2)
+    Check.eq("片尾使用最后一帧", last, 59.0 / 30)
+    p.start = 0.5
+    p.end = 1.034
+    p.speed = 2
+    Check.eq("裁切和倍速后保留尾部不足一帧的画面", p.previewTime(3, sourceDuration: 3), 0.5 + 16.0 / 30)
+    p.end = 0
+    let partial = p.previewTime(1, sourceDuration: 0.9668)
+    let args = cli.previewArguments(script: script, project: project, output: png, engine: .rust, time: partial)
+    Check.eq("接近终点时不把时间舍入到范围外", Double(args.last ?? ""), 0.5 + 14.0 / 30)
+    Check.eq("短于一帧时使用起点", p.previewTime(1, sourceDuration: 0.501), 0.5)
+}
+
+func testExportCancellation() async throws {
+    print("取消后重新导出")
+    let fm = FileManager.default
+    let dir = try StudioCLI.temporaryDirectory()
+    defer { try? fm.removeItem(at: dir) }
+    let scripts = dir.appendingPathComponent("scripts")
+    try fm.createDirectory(at: scripts, withIntermediateDirectories: false)
+    let stub = """
+    import pathlib, sys, time
+    out = pathlib.Path(sys.argv[3])
+    if not pathlib.Path("interrupted").exists():
+        pathlib.Path(str(out) + ".part" + out.suffix).write_text("part")
+        try:
+            print("ready", file=sys.stderr, flush=True)
+            time.sleep(5)
+        except KeyboardInterrupt:
+            pathlib.Path("interrupted").touch()
+            sys.exit(1)
+    out.write_text("new")
+    """
+    try stub.write(to: scripts.appendingPathComponent("studio.py"), atomically: true, encoding: .utf8)
+    let python = Toolchain.which("python3")
+    let cli = StudioCLI(toolchain: Toolchain(python: python, ffmpeg: python, ffprobe: python, studioRoot: dir))
+    let p = StudioProject(inputURL: dir.appendingPathComponent("example.mp4"))
+    let out = dir.appendingPathComponent("result.mp4")
+    try Data("old".utf8).write(to: out)
+    let runner = ProcessRunner()
+    do {
+        _ = try await cli.export(project: p, to: out, engine: .blood, runner: runner) { line in
+            if line == "ready" { runner.cancel() }
+        }
+        Check.truth("取消应中止导出", false)
+    } catch is CancellationError {
+        Check.truth("Python 收到中断", fm.fileExists(atPath: dir.appendingPathComponent("interrupted").path))
+    }
+    Check.eq("原文件保留", try Data(contentsOf: out), Data("old".utf8))
+    Check.truth("没有导出临时文件", try !fm.contentsOfDirectory(atPath: dir.path).contains { $0.hasPrefix(".双镜-") })
+    _ = try await cli.export(project: p, to: out, engine: .blood, runner: ProcessRunner())
+    Check.eq("再次导出成功", try Data(contentsOf: out), Data("new".utf8))
 }
 
 func testColorsAndTime() {
@@ -182,9 +253,11 @@ func testColorsAndTime() {
 
 do {
     try testProjectRoundTrip()
+    try testProjectLimits()
     try testTrace()
     testMotion()
     try testCLIArguments()
+    try await testExportCancellation()
     testColorsAndTime()
 } catch {
     Check.failed += 1

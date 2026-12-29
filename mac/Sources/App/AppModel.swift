@@ -4,8 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension Notification.Name {
-    static let openProject = Notification.Name("shuangjing.openProject")
-    static let openVideo = Notification.Name("shuangjing.openVideo")
     static let saveProject = Notification.Name("shuangjing.saveProject")
     static let exportVideo = Notification.Name("shuangjing.exportVideo")
     static let newRecording = Notification.Name("shuangjing.newRecording")
@@ -52,7 +50,7 @@ final class AppModel: ObservableObject {
 
     let recorder = ScreenRecorder()
     let catalog = CaptureCatalog()
-    let exporter = ProcessRunner()
+    private var exporter: ProcessRunner?
 
     private var previewTask: Task<Void, Never>?
     private var previewToken = 0
@@ -71,25 +69,64 @@ final class AppModel: ObservableObject {
 
     func markDirty() {
         dirty = true
+        if let project { playhead = project.previewTime(playhead, sourceDuration: sourceDuration) }
         rebuildMotion()
         schedulePreview()
     }
 
+    func confirmLeavingProject() -> Bool {
+        guard dirty, let project else { return true }
+        let prompt = NSAlert()
+        let name = projectURL?.lastPathComponent ?? project.inputURL.lastPathComponent
+        prompt.messageText = "要保存对「\(name)」的修改吗？"
+        prompt.informativeText = "放弃后，这次修改将无法恢复。"
+        prompt.addButton(withTitle: "保存")
+        prompt.addButton(withTitle: "放弃修改").hasDestructiveAction = true
+        prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn:
+            save()
+            return !dirty
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
+    }
+
+    func leaveEditor(for target: AppScreen) {
+        guard confirmLeavingProject() else { return }
+        playing = false
+        // 录制设置页可以返回已保存的工程。放弃的修改不能再作为已保存内容显示。
+        if dirty || target == .welcome {
+            probeTask?.cancel()
+            previewTask?.cancel()
+            previewBusy = false
+            project = nil
+            projectURL = nil
+            dirty = false
+        }
+        screen = target
+    }
+
     func openVideo(_ url: URL) {
+        guard confirmLeavingProject() else { return }
         var p = StudioProject(inputURL: url)
         p.normalize()
         adopt(p, file: nil)
         status = "已打开视频：\(url.lastPathComponent)"
     }
 
-    func openProject(_ url: URL) {
+    @discardableResult
+    func openProject(_ url: URL) -> Bool {
+        guard confirmLeavingProject() else { return false }
         do {
             let p = try StudioProject.load(from: url)
             adopt(p, file: url)
             AppFiles.noteRecent(url)
             status = "已打开工程：\(url.lastPathComponent)"
+            return true
         } catch {
             alert = error.localizedDescription
+            return false
         }
     }
 
@@ -125,10 +162,7 @@ final class AppModel: ObservableObject {
                 self.sourceSize = probed.size
                 self.sourceFPS = probed.fps
                 self.trace = samples
-                if self.playhead < p.start { self.playhead = p.start }
-                if let end = self.project.map({ $0.effectiveEnd(duration: probed.duration) }), self.playhead > end {
-                    self.playhead = max(p.start, end - 0.001)
-                }
+                self.playhead = self.project?.previewTime(self.playhead, sourceDuration: probed.duration) ?? 0
                 self.rebuildMotion()
                 self.schedulePreview()
                 if !probed.exists {
@@ -148,8 +182,7 @@ final class AppModel: ObservableObject {
 
     func setPlayhead(_ t: Double) {
         guard let p = project else { return }
-        let end = max(p.start, clipEnd)
-        playhead = min(max(t, p.start), end)
+        playhead = p.previewTime(t, sourceDuration: sourceDuration)
         schedulePreview()
     }
 
@@ -160,15 +193,15 @@ final class AppModel: ObservableObject {
 
     private func tick() {
         guard playing, let p = project else { return }
-        let end = clipEnd
-        if playhead >= end - 0.02 {
+        let step = 1.0 / Double(max(1, p.fps))
+        let next = p.previewTime(playhead + step * p.speed, sourceDuration: sourceDuration)
+        if next <= playhead {
             playhead = p.start
             playing = false
             schedulePreview()
             return
         }
-        let step = 1.0 / Double(max(1, p.fps))
-        playhead = min(end, playhead + step * p.speed)
+        playhead = next
         schedulePreview(delay: 0.04)
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
@@ -191,7 +224,7 @@ final class AppModel: ObservableObject {
     private func runPreview(token: Int) async {
         guard let p = project else { return }
         previewBusy = true
-        let time = playhead
+        let time = p.previewTime(playhead, sourceDuration: sourceDuration)
         let engine = self.engine
         do {
             let data = try await studio.preview(project: p, time: time, engine: engine)
@@ -215,15 +248,15 @@ final class AppModel: ObservableObject {
 
     func save(to url: URL? = nil) {
         guard var p = project else { return }
-        p.normalize()
-        project = p
         let dest = url ?? projectURL
         guard let dest else {
             saveAs()
             return
         }
         do {
+            p.normalize()
             try p.save(to: dest)
+            project = p
             projectURL = dest
             dirty = false
             AppFiles.noteRecent(dest)
@@ -254,14 +287,17 @@ final class AppModel: ObservableObject {
     }
 
     func export(to destination: URL) {
-        guard let p = project else { return }
+        guard let p = project, exporter == nil else { return }
+        let runner = ProcessRunner()
+        exporter = runner
         exportPhase = .running
         exportLog = ["正在用 \(engine.displayName) 导出 \(outputFormat.displayName)…"]
         let engine = self.engine
         Task { [weak self] in
             guard let self else { return }
+            defer { self.exporter = nil }
             do {
-                let result = try await self.studio.export(project: p, to: destination, engine: engine, runner: self.exporter) { line in
+                let result = try await self.studio.export(project: p, to: destination, engine: engine, runner: runner) { line in
                     Task { @MainActor in
                         self.exportLog.append(line)
                         if self.exportLog.count > 40 { self.exportLog.removeFirst(self.exportLog.count - 40) }
@@ -285,10 +321,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func cancelExport() { exporter.cancel() }
+    func cancelExport() { exporter?.cancel() }
 
     func acceptRecording(_ result: RecordingResult) {
-        openProject(result.projectURL)
+        guard openProject(result.projectURL) else { return }
         status = "录制完成 · \(TimeFormat.short(result.duration)) · \(result.clickCount) 次点击"
     }
 
@@ -338,10 +374,13 @@ enum MediaProbe: Sendable {
             return Info(duration: 0, size: .zero, fps: 30, exists: false)
         }
         let asset = AVURLAsset(url: url)
-        let seconds = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
+        var seconds = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
         var size = CGSize.zero
         var fps = 30.0
         if let track = try? await asset.loadTracks(withMediaType: .video).first {
+            if let range = try? await track.load(.timeRange), range.duration.seconds > 0 {
+                seconds = range.duration.seconds
+            }
             let natural = (try? await track.load(.naturalSize)) ?? .zero
             let transform = (try? await track.load(.preferredTransform)) ?? .identity
             let t = natural.applying(transform)
