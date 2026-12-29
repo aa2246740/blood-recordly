@@ -173,11 +173,13 @@ class Native(unittest.TestCase):
             ([(10, 1, 2)], [(0, 101)], 100, None),                 # end 超出成片
             ([(10, 1, 2)], [(0, 100), (50, 200)], 1000, None),     # 保留区间重叠
             ([(5000, 1, 2)], [(500, 600), (100, 200)], 10000, None),  # 保留区间未排序
-            ([(10, 1, 2), (20, 3, 4)], [], 1000, 4),               # 输出缓冲不够（两簇要 8）
+            ([(10, 1, 2), (20, 3, 4)], [], 1000, 4),               # 输出缓冲必须为两次点击预留 8 个元素
         ]
         for clicks, reserved, duration, out_n in cases:
-            rc, out = self.both(clicks, reserved, duration, out_n)
-            self.assertEqual(rc, -1, (clicks, reserved, duration, out_n, out))
+            for engine in self.engines:
+                rc, out = suggest(engine, clicks, reserved, duration, out_n)
+                self.assertEqual(rc, -1, (engine.name, clicks, reserved, duration, out_n, out))
+                self.assertEqual(out, [0] * len(out), f"{engine.name} 非法输入不应写输出缓冲")
 
     def test_odd_lengths_rejected(self):
         for engine in self.engines:
@@ -234,15 +236,28 @@ class Projection(unittest.TestCase):
         # start=0.0009s、speed=0.25 时，成片第 0 毫秒向内取整不足 1 毫秒。
         clip = plan.build_clip({"input": "v.mp4", "start": 0.0009, "end": 0.1, "speed": 0.25}, ".")
         self.assertIsNone(clip.interval_to_source(0, 1))
+        # 成片 [0, 1) 对应原始 [0.9, 1.15) 毫秒，不能扩到裁剪起点以前。
+        self.assertEqual(plan._one_ms(clip, [], 0, 1), (1, 2))
+        # [1, 2) 会碰到 1.15 起的手动聚焦，不能挪到别处。
         manual = [(Fraction("1.15"), Fraction(50))]
-        self.assertEqual(plan._one_ms(clip, manual), (1, 2))
-        # 窗口被手动聚焦铺满时不再硬塞。
-        self.assertIsNone(plan._one_ms(clip, [(Fraction("0.9"), Fraction(100))]))
+        self.assertIsNone(plan._one_ms(clip, manual, 0, 1))
+        # 窗口已被手动聚焦占满。
+        self.assertIsNone(plan._one_ms(clip, [(Fraction("0.9"), Fraction(100))], 0, 1))
+        # 成片 [100, 101) 对应原始 [25.9, 26.15)，[25, 26) 不包含点击时刻 26。
+        self.assertEqual(plan._one_ms(clip, [], 100, 101), (26, 27))
+        self.assertIsNone(plan._one_ms(clip, [(Fraction("26.15"), Fraction(30))], 100, 101))
+
+    def test_short_suggestion_cannot_extend_past_trim_end(self):
+        clip = plan.Clip(Fraction(0), Fraction("10.25"), Fraction("0.25"))
+        self.assertIsNone(plan._one_ms(clip, [], 40, 41))
 
 
 class Command(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        missing = [n for n in ("project.json", "screen.mp4", "trace.csv") if not os.path.isfile(os.path.join(DEMO, n))]
+        if missing:
+            raise RuntimeError(f"缺少演示素材 {missing}，请先运行 make fixture（或 make test-timeline）")
         cls.tmp = tempfile.mkdtemp(prefix="timeline-plan-")
         cls.video = os.path.join(cls.tmp, "screen.mp4")
         shutil.copy(os.path.join(DEMO, "screen.mp4"), cls.video)
@@ -377,20 +392,19 @@ class Command(unittest.TestCase):
         self.assertEqual(rc, 0, stderr)
         self.assertEqual(load_json(out)["manual"], [])
 
-    def test_short_suggestion_is_kept_beside_manual(self):
+    def test_short_suggestion_skipped_if_no_room_beside_manual(self):
         trace = self.write_trace("z.csv", "time_ms,x,y,click\n1,0.5,0.25,1\n")
         src = self.write_project("p.json", {
             "input": "v.mp4", "start": 0.0009, "end": 0.1, "speed": 0.25,
             "manual": [{"start": 0.00115, "end": 0.05, "x": 0.2, "y": 0.3}],
         })
-        out = os.path.join(self.work, "out.json")
-        rc, stdout, stderr = self.run_plan([src, out, "--engine", "blood", "--trace", trace])
-        self.assertEqual(rc, 0, stderr)
-        self.assertNotIn("已忽略", stdout)
-        self.assertEqual(load_json(out)["manual"], [
-            {"start": 0.001, "end": 0.002, "x": 0.5, "y": 0.25},
-            {"start": 0.00115, "end": 0.05, "x": 0.2, "y": 0.3},
-        ])
+        for engine in plan.ENGINES:
+            out = os.path.join(self.work, f"{engine}.json")
+            rc, stdout, stderr = self.run_plan([src, out, "--engine", engine, "--trace", trace])
+            self.assertEqual(rc, 0, stderr)
+            self.assertIn("另有 1 条", stdout)
+            self.assertIn("已忽略", stdout)
+            self.assertEqual(load_json(out)["manual"], load_json(src)["manual"])
 
     def test_paths_absolute_and_rebased(self):
         trace = self.write_trace("trace.csv", "time_ms,x,y,click\n100,0.2,0.2,1\n")
