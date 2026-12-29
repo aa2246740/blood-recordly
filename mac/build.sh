@@ -20,7 +20,11 @@ TARGET="arm64-apple-macos15.0"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 
 if [[ "${DUOJING_DEBUG:-0}" == "1" ]]; then OPT=(-Onone -g); else OPT=(-O -whole-module-optimization); fi
-COMMON=(-sdk "$SDK" -target "$TARGET" -swift-version 5 -module-cache-path "$WORK/module-cache")
+# 命令行 swiftc 不会自动加载 SwiftUI 宏插件
+PLUGIN_DIR="$(dirname "$(xcrun --find swiftc)")/../lib/swift/host/plugins"
+PLUGIN=()
+if [[ -d "$PLUGIN_DIR" ]]; then PLUGIN=(-plugin-path "$PLUGIN_DIR"); fi
+COMMON=(-sdk "$SDK" -target "$TARGET" -swift-version 5 -module-cache-path "$WORK/module-cache" "${PLUGIN[@]}")
 
 mkdir -p "$WORK"
 

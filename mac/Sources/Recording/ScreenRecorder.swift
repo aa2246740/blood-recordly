@@ -174,7 +174,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
             guard let self else { return }
             do { try await stream.stopCapture() } catch { /* 流已被系统停止时会报错，继续收尾 */ }
             let err = await self.waitForRecordingFinish()
-            self.finalize(error: err)
+            await self.finalize(error: err)
         }
     }
 
@@ -196,7 +196,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
         c.resume(returning: finishError)
     }
 
-    private func finalize(error: Error?) {
+    private func finalize(error: Error?) async {
         telemetry?.stop()
         let callback = pendingFinish
         pendingFinish = nil
@@ -214,7 +214,8 @@ final class ScreenRecorder: NSObject, ObservableObject {
             return
         }
         let asset = AVURLAsset(url: videoURL)
-        let duration = CMTimeGetSeconds(asset.duration)
+        let loaded = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? .nan
+        let duration = loaded
         let start = tap?.firstFrameHostTime ?? recordingStartHost ?? 0
         let samples = telemetry?.trace(videoStart: start, duration: duration.isFinite ? duration : nil) ?? []
         var traceURL: URL?
@@ -272,7 +273,7 @@ extension ScreenRecorder: SCStreamDelegate, SCRecordingOutputDelegate {
             guard self.phase == .recording else { return }
             self.phase = .finishing
             let err = await self.waitForRecordingFinish()
-            self.finalize(error: err)
+            await self.finalize(error: err)
         }
     }
 

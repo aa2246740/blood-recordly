@@ -45,10 +45,12 @@ final class ProcessRunner: @unchecked Sendable {
             if !d.isEmpty { collector.appendErr(d) }
         }
 
-        lock.lock()
-        if cancelled { lock.unlock(); throw CancellationError() }
-        process = p
-        lock.unlock()
+        let alreadyCancelled: Bool = lock.withLock {
+            if cancelled { return true }
+            process = p
+            return false
+        }
+        if alreadyCancelled { throw CancellationError() }
 
         let started = Date()
         return try await withTaskCancellationHandler {
@@ -59,7 +61,11 @@ final class ProcessRunner: @unchecked Sendable {
                     collector.appendOut(outPipe.fileHandleForReading.readDataToEndOfFile())
                     collector.appendErr(errPipe.fileHandleForReading.readDataToEndOfFile())
                     collector.flush()
-                    self.lock.lock(); let c = self.cancelled; self.process = nil; self.lock.unlock()
+                    let c = self.lock.withLock { () -> Bool in
+                        let cancelled = self.cancelled
+                        self.process = nil
+                        return cancelled
+                    }
                     cont.resume(returning: Result(
                         status: proc.terminationStatus, stdout: collector.outString, stderr: collector.errString,
                         cancelled: c, duration: Date().timeIntervalSince(started)))

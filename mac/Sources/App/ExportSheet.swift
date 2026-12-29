@@ -1,0 +1,104 @@
+import AppKit
+import SwiftUI
+
+struct ExportSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("导出").font(.system(size: 18, weight: .semibold))
+            Text("使用当前工程调用 scripts/studio.py。输出先写临时文件，成功后再替换目标。")
+                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            Picker("引擎", selection: $model.engine) {
+                ForEach(RenderEngine.allCases) { e in
+                    Text("\(e.displayName) · \(e.detail)").tag(e)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .disabled(isRunning)
+            Picker("格式", selection: $model.outputFormat) {
+                ForEach(OutputFormat.allCases) { f in Text(f.displayName).tag(f) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(isRunning)
+            if !model.toolchain.problems.isEmpty {
+                Text(model.toolchain.problems.joined(separator: "\n"))
+                    .font(.system(size: 12)).foregroundStyle(Theme.bad)
+            }
+            log
+            HStack {
+                if isRunning {
+                    Button("取消") { model.cancelExport() }
+                }
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(isRunning ? "导出中…" : "选择位置并导出") { pickAndExport() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isRunning || !model.toolchain.isReady)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .background(Theme.ink)
+        .foregroundStyle(Theme.text)
+    }
+
+    private var isRunning: Bool {
+        if case .running = model.exportPhase { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var log: some View {
+        switch model.exportPhase {
+        case .idle:
+            EmptyView()
+        case .running:
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView().controlSize(.small)
+                logText
+            }
+        case .done(let url):
+            VStack(alignment: .leading, spacing: 6) {
+                Label("已写入 \(url.lastPathComponent)", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.good)
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    .buttonStyle(.plain).foregroundStyle(Theme.blue)
+                logText
+            }
+        case .failed(let msg):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(msg).foregroundStyle(Theme.bad).font(.system(size: 12))
+                logText
+            }
+        }
+    }
+
+    private var logText: some View {
+        ScrollView {
+            Text(model.exportLog.suffix(12).joined(separator: "\n"))
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: model.exportLog.isEmpty ? 0 : 90)
+    }
+
+    private func pickAndExport() {
+        let panel = NSSavePanel()
+        let ext = model.outputFormat == .gif ? "gif" : "mp4"
+        panel.allowedContentTypes = model.outputFormat == .gif ? [.gif] : [.mpeg4Movie]
+        panel.canCreateDirectories = true
+        let base = model.projectURL?.deletingPathExtension().lastPathComponent
+            ?? model.project?.inputURL.deletingPathExtension().lastPathComponent
+            ?? "双镜导出"
+        panel.nameFieldStringValue = "\(base)-\(model.engine.rawValue).\(ext)"
+        panel.title = "导出成片"
+        guard panel.runModal() == .OK, var url = panel.url else { return }
+        if url.pathExtension.lowercased() != ext {
+            url = url.appendingPathExtension(ext)
+        }
+        model.export(to: url)
+    }
+}
