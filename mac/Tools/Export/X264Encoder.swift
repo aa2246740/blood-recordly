@@ -61,14 +61,17 @@ final class X264Encoder: VideoEncoder {
     func drain(to writer: MovieWriter) throws {
         while DJHasDelayedFrames(handle) {
             try writer.status.check()
-            try submit(nil, index: 0, to: writer)
+            try submit(nil, index: nil, to: writer)
         }
     }
 
-    private func submit(_ image: CVPixelBuffer?, index: Int, to writer: MovieWriter) throws {
+    private func submit(_ image: CVPixelBuffer?, index: Int?, to writer: MovieWriter) throws {
         var packet = DJPacket()
-        guard DJEncode(handle, image, Int64(index), &packet) else {
-            throw ExportError("x264 编码失败，帧号 \(index + 1)")
+        guard DJEncode(handle, image, Int64(index ?? 0), &packet) else {
+            if let index {
+                throw ExportError("x264 编码失败，帧号 \(index + 1)")
+            }
+            throw ExportError("x264 排空编码失败")
         }
         guard packet.size > 0, let bytes = packet.bytes else { return }
         let outputIndex = Int(packet.index)

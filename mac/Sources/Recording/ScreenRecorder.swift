@@ -99,8 +99,14 @@ final class ScreenRecorder: NSObject, ObservableObject {
         let (pw, ph) = CaptureGeometry.pixelSize(points: rect.size, scale: scale, maxLongSide: req.maxLongSide)
         config.width = pw
         config.height = ph
-        // 60 Hz 显示回调会有细微抖动，采集间隔留出余量，工程仍保持请求的帧率。
-        let captureRate = req.fps >= 60 ? max(120, req.fps * 2) : max(1, req.fps)
+        // 60 Hz 显示回调会有细微抖动，采集间隔留出余量；高刷屏（如 120 Hz ProMotion）用 75 Hz 上限，避免实际录成 120 帧。
+        let screenRefresh = NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
+        let captureRate: Int
+        if req.fps >= 60 {
+            captureRate = screenRefresh > 65 ? max(req.fps, 75) : max(120, req.fps * 2)
+        } else {
+            captureRate = max(1, req.fps)
+        }
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(captureRate))
         config.showsCursor = req.showSystemCursor
         config.queueDepth = 6

@@ -28,13 +28,17 @@ struct ExportSheet: View {
             .disabled(isRunning)
             if model.outputFormat == .mp4 && model.engine == .metal {
                 #if DUOJING_HAS_X264
-                Picker("编码方式", selection: $model.encoderProfile) {
-                    ForEach(EncoderProfile.allCases, id: \.self) { profile in
-                        Text(profile.title).tag(profile)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("编码方式", selection: $model.encoderProfile) {
+                        ForEach(EncoderProfile.allCases, id: \.self) { profile in
+                            Text(profile.title).tag(profile)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .disabled(isRunning)
+                    Text("极速多核导出最快；需要网页边下边播或更省电可选低功耗硬件。")
+                        .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
-                .pickerStyle(.segmented)
-                .disabled(isRunning)
                 #else
                 Text("当前版本使用低功耗硬件编码。")
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)

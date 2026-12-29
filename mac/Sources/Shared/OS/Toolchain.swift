@@ -44,8 +44,11 @@ struct Toolchain: Equatable {
     var studioScript: URL? { studioRoot?.appendingPathComponent("scripts/studio.py") }
 
     var nativeExporter: URL? {
-        guard let binary = studioRoot?.appendingPathComponent(".build/duojing-export"),
-              FileManager.default.isExecutableFile(atPath: binary.path) else { return nil }
+        guard let buildDir = studioRoot?.appendingPathComponent(".build", isDirectory: true) else { return nil }
+        let binary = buildDir.appendingPathComponent("duojing-export")
+        let shader = buildDir.appendingPathComponent("Compose.metal")
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: binary.path), fm.fileExists(atPath: shader.path) else { return nil }
         return binary
     }
 

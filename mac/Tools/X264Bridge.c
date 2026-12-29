@@ -30,6 +30,9 @@ static bool readHeaders(DJEncoder *encoder, DJParameterSets *headers) {
 }
 
 DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, DJParameterSets *headers) {
+    if (!headers || width < 2 || height < 2 || fps < 1) {
+        return NULL;
+    }
     x264_param_t settings;
     if (x264_param_default_preset(&settings, "ultrafast", NULL) < 0) {
         return NULL;
@@ -76,14 +79,19 @@ DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, DJParamete
 }
 
 void DJCloseEncoder(DJEncoder *encoder) {
-    x264_encoder_close(encoder);
+    if (encoder) {
+        x264_encoder_close(encoder);
+    }
 }
 
 bool DJHasDelayedFrames(DJEncoder *encoder) {
-    return x264_encoder_delayed_frames(encoder) > 0;
+    return encoder && x264_encoder_delayed_frames(encoder) > 0;
 }
 
 bool DJEncode(DJEncoder *encoder, CVPixelBufferRef frame, int64_t index, DJPacket *packet) {
+    if (!encoder || !packet) {
+        return false;
+    }
     x264_picture_t input;
     if (frame) {
         if (CVPixelBufferGetPixelFormatType(frame) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
@@ -125,7 +133,13 @@ bool DJEncode(DJEncoder *encoder, CVPixelBufferRef frame, int64_t index, DJPacke
 }
 
 void DJMarkSync(CMSampleBufferRef sample, bool keyframe) {
+    if (!sample) {
+        return;
+    }
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
+    if (!attachments || CFArrayGetCount(attachments) == 0) {
+        return;
+    }
     // This buffer contains a single compressed access unit.
     CFMutableDictionaryRef flags = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
     CFDictionarySetValue(flags, kCMSampleAttachmentKey_NotSync,

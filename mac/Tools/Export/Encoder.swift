@@ -261,15 +261,24 @@ final class MovieWriter {
             while waiting[next] == nil && !sealed && status.failure == nil {
                 arrivals.wait()
             }
-            let sample = waiting.removeValue(forKey: next)
-            if sample != nil {
-                pending -= 1
-                next += 1
-                if pending >= capacity - 1 { arrivals.broadcast() }
+            let aborted = status.failure != nil
+            let sample: CMSampleBuffer?
+            if aborted {
+                sample = nil
+                waiting.removeAll()
+                pending = 0
+                arrivals.broadcast()
+            } else {
+                sample = waiting.removeValue(forKey: next)
+                if sample != nil {
+                    pending -= 1
+                    next += 1
+                    if pending >= capacity - 1 { arrivals.broadcast() }
+                }
             }
             arrivals.unlock()
             guard let sample else {
-                status.fail(ExportError("缺少第 \(next + 1) 帧"))
+                if !aborted { status.fail(ExportError("缺少第 \(next + 1) 帧")) }
                 videoEnded = true
                 video.markAsFinished()
                 finished.leave()
@@ -280,6 +289,14 @@ final class MovieWriter {
             appendSeconds += now() - start
             guard success else {
                 status.fail(writer.error ?? ExportError("视频写入失败"))
+                arrivals.lock()
+                waiting.removeAll()
+                pending = 0
+                arrivals.broadcast()
+                arrivals.unlock()
+                videoEnded = true
+                video.markAsFinished()
+                finished.leave()
                 return
             }
         }

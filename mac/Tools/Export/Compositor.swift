@@ -90,9 +90,17 @@ private final class Captions {
         if let texture = cache[text] { return texture }
         let fontSize = max(14, CGFloat(width) * 0.03)
         let font = CTFontCreateWithName("PingFangSC-Medium" as CFString, fontSize, nil)
+        var alignment = CTTextAlignment.center
+        let paragraph = withUnsafeBytes(of: &alignment) { raw -> CTParagraphStyle in
+            var setting = CTParagraphStyleSetting(
+                spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size,
+                value: raw.baseAddress!)
+            return CTParagraphStyleCreate(&setting, 1)
+        }
         let attrs: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
-            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+            .init(kCTParagraphStyleAttributeName as String): paragraph
         ]
         let string = NSAttributedString(string: text, attributes: attrs)
         let setter = CTFramesetterCreateWithAttributedString(string)
@@ -209,6 +217,7 @@ final class Compositor {
     private let pool: OutputPool
     private let timeline: Timeline
     private let placeholder: MTLTexture
+    private var submittedFrames = 0
 
     init(shader: Shader, timeline: Timeline, cutout: Int32?) throws {
         self.shader = shader
@@ -254,8 +263,11 @@ final class Compositor {
             textures.append(contentsOf: [placeholder, placeholder, placeholder])
         }
         let time = timeline.sourceTime(index)
-        let text = timeline.project.captions.filter { $0.start <= time && time < $0.end }
-            .map(\.text).joined(separator: "\n")
+        let text = timeline.project.captions
+            .filter { $0.start <= time && time < $0.end }
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
         if text.isEmpty {
             textures.append(placeholder)
         } else {
@@ -285,5 +297,9 @@ final class Compositor {
             }
         }
         command.commit()
+        submittedFrames += 1
+        if submittedFrames % 60 == 0 {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
     }
 }

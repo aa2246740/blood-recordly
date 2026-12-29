@@ -65,7 +65,7 @@ build_exporter() {
       -I"$prefix/include" -c mac/Tools/X264Bridge.c -o "$WORK/X264Bridge.o"
     encoder_flags=(-D DUOJING_HAS_X264 -import-objc-header mac/Tools/X264Bridge.h
                    .build/rust.dylib "$WORK/X264Bridge.o" "$prefix/lib/libx264.a")
-    if [[ -f "$prefix/COPYING" ]]; then cp "$prefix/COPYING" "$WORK/x264-COPYING"; fi
+    if [[ -f "$prefix/COPYING" ]]; then install -m 644 "$prefix/COPYING" "$WORK/x264-COPYING"; fi
   else
     echo "  未找到 x264 静态库，自动使用 VideoToolbox 硬编"
   fi

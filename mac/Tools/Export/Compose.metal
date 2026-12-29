@@ -98,6 +98,9 @@ kernel void compose_nv12(
     texture2d<float, access::read> caption [[texture(7)]],
     constant Composition &params [[buffer(0)]],
     uint2 quad [[thread_position_in_grid]]) {
+    if (quad.x >= outUV.get_width() || quad.y >= outUV.get_height()) {
+        return;
+    }
     uint2 base = quad * 2;
     float2 center = float2(base) + 1.0f;
     float2 halfSize = params.size * 0.5f - params.padding;

@@ -118,8 +118,14 @@ class NativeExportTests(unittest.TestCase):
                        "-pix_fmt", "rgb24", "pipe:1")
 
         composed = preview("full")
+        no_text = preview("no-text", captions=[])
+        blank_overlap = preview("blank-captions", captions=[
+            {"start": 0.0, "end": 3.0, "text": ""},
+            {"start": 0.5, "end": 3.0, "text": "   "},
+        ])
+        self.assertEqual(no_text, blank_overlap)
         self.assertNotEqual(composed, preview("no-camera", webcam=None))
-        self.assertNotEqual(composed, preview("no-text", captions=[]))
+        self.assertNotEqual(composed, no_text)
         self.assertNotEqual(composed, preview("square", radius=0))
         self.assertNotEqual(composed[:3], composed[-3:])
 

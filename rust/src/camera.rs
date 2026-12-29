@@ -642,6 +642,13 @@ pub(crate) fn plan(
     }
 
     let edited = |time: f64| (time - config.start_ms) / config.speed;
+    if samples.iter().any(|sample| !edited(sample.time_ms).is_finite())
+        || overrides
+            .iter()
+            .any(|span| !edited(span.start_ms).is_finite() || !edited(span.end_ms).is_finite())
+    {
+        return false;
+    }
     let trace: Vec<_> = samples
         .iter()
         .map(|sample| TracePointC {
@@ -1068,5 +1075,11 @@ mod tests {
         assert_eq!(frame.scale, 1.0);
         let bad = [sample(f64::NAN, 0.1, 0.1, true)];
         assert!(!plan(config(), &bad, &[], std::slice::from_mut(&mut frame)));
+        let overflow = [sample(1e308, 0.5, 0.5, true)];
+        let slow = CameraTrackConfig {
+            speed: 0.25,
+            ..config()
+        };
+        assert!(!plan(slow, &overflow, &[], std::slice::from_mut(&mut frame)));
     }
 }
