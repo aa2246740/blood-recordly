@@ -3,7 +3,7 @@ import Foundation
 
 extension Film {
     func capture(_ t: Double, _ image: CGImage?) {
-        heading(2,tr("稳定流畅","SILKY 60 FPS"),"M1 MACBOOK AIR  ·  1080P60")
+        heading(3,tr("60 帧录屏，零掉帧","60 FPS · ZERO DROPS"),"M1 MACBOOK AIR  ·  1080P60")
         let change = ease(t,3.18,4)
         let wipe = 173+814*change
         if change > 0 && change < 1 { optics.scan = SIMD4(Float(wipe),76,857,0.81) }
@@ -77,13 +77,12 @@ extension Film {
     }
 
     func race(_ beat: Double, _ test: ExportRace) {
-        let long = test.isLong
-        let span = long ? tr("24 秒自动跟镜","24s AUTO-ZOOM") : tr("8 秒自动跟镜","8s AUTO-ZOOM")
+        let span = tr("8 秒自动跟镜","8s AUTO-ZOOM")
         let unit = tr(" 秒"," s")
         let values = [test.ours,test.recordly]
         let labels = values.map { String(format:"%.2f",$0) }
         let clock = test.elapsed(beat)
-        heading(3,tr("极速导出","BLAZING EXPORT"),"M1 MACBOOK AIR  ·  1080P60")
+        heading(4,tr("极速导出","BLAZING EXPORT"),"M1 MACBOOK AIR  ·  1080P60")
         p.copy(span+tr("  ·  多核 x264","  ·  MULTI-CORE x264"),in:rect(106,204,706,61),
                face:medium,size:38,ink:silver)
         p.scope {
@@ -95,7 +94,7 @@ extension Film {
             p.c.clip(to:rect(86,288,584*sat(clock/test.ours),282))
             p.display(labels[0],box,orange,book,4)
         }
-        let benefit = long ? tr("每秒导出 580 帧","580 FRAMES PER SECOND") : tr("导出快 6.8 倍","6.8× FASTER")
+        let benefit = tr("导出快 6.8 倍","6.8× FASTER")
         p.copy(benefit,in:rect(106,566,704,86),face:sans,size:63,ink:hot.dim(ease(beat,test.launch,test.firstLock)))
         for i in 0..<2 {
             let c = i == 0 ? orange : steel
@@ -157,5 +156,60 @@ extension Film {
             p.line(a+13,y+17,a+w-13,y+17,white.dim(0.49+0.51*u),2)
         }
         p.label(name,x,943,29,progress >= 1 ? color : silver,.center,1)
+    }
+}
+
+extension Film {
+    func platforms(_ t: Double) {
+        heading(4,tr("三台 Mac，实测导出速度","APPLE SILICON EXPORTS"),
+                tr("自动跟镜 · 多核 x264","AUTO-ZOOM · MULTI-CORE x264"))
+        let devices = [
+            ("M1 Pro", tr("MacBook Pro · 10 核","MacBook Pro · 10 cores")),
+            ("M5 Pro", tr("Cursor 云端 · 6 虚拟核","Cursor Cloud · 6 vCPUs")),
+            ("M1 Air", tr("MacBook Air · 8 核","MacBook Air · 8 cores"))
+        ]
+        let headings = [tr("24 秒 · 1080p60","24s · 1080p60"),tr("8 秒 · 4K60","8s · 4K60")]
+        // Same-revision cold-start medians. Keep the Air release check on its own line.
+        let rates = [[1169, 280], [788, 189], [566, 105]]
+        let seconds = [["1.23", "1.72"], ["1.83", "2.54"], ["2.54", "4.56"]]
+        let notes = [
+            [tr("均衡档  1.77 s","Balanced  1.77 s"),tr("均衡档  2.23 s","Balanced  2.23 s")],
+            [tr("VT  282 fps · 比 M1 快逾 40%","VT  282 fps · 40%+ over M1"),""],
+            ["v0.2.1   609 fps  ·  2.37 s","v0.2.1   113 fps  ·  4.25 s"]
+        ]
+        p.label("305f675",131,218,30,steel,.left,2)
+        for j in 0..<2 {
+            p.copy(headings[j],in:rect(588+Double(j)*634,185,555,64),face:sans,size:39,ink:silver)
+        }
+        for i in 0..<3 {
+            let y = 270+Double(i)*210
+            let tint = [orange,ice,steel][i]
+            let progress = ease(t,0,0.95+Double(i)*0.17)
+            p.gradient(rect(102,y,1716,192),[tint.dim(i == 0 ? 0.17 : 0.07),tint.dim(0.01)],horizontal:true)
+            p.line(102,y,1818,y,tint.dim(0.4))
+            p.fill(rect(102,y,5,192),tint)
+            p.copy(devices[i].0,in:rect(133,y+20,390,94),face:sans,size:71,ink:i == 0 ? white : silver)
+            p.copy(devices[i].1,in:rect(135,y+121,408,52),face:medium,size:31,ink:i == 0 ? hot : steel)
+            for j in 0..<2 {
+                let x = 588+Double(j)*634
+                let value = rates[i][j]
+                let fraction = Double(value)/Double(rates[0][j])
+                let name = value == 1169 ? "1,169" : String(value)
+                p.copy(name+" fps",in:rect(x,y+12,342,93),face:helvetica,size:i == 0 ? 83 : 67,
+                       ink:i == 0 ? orange : silver)
+                p.label(seconds[i][j]+" s",x+550,y+64,43,i == 0 ? white : silver,.right,0)
+                p.fill(rect(x,y+111,550,5),steel.dim(0.17))
+                let end = x+550*progress*fraction
+                p.fill(rect(x,y+111,end-x,5),tint)
+                p.circle(end,y+113.5,4.5,white)
+                if !notes[i][j].isEmpty {
+                    p.copy(notes[i][j],in:rect(x,y+125,552,54),face:medium,size:31,ink:i == 2 ? ice : silver)
+                }
+            }
+        }
+        p.copy(tr("三平台 216 轮交错实测  ·  M1 Air 另附 v0.2.1 复测",
+                  "216 interleaved runs on 3 Macs  ·  M1 Air retested on v0.2.1"),
+               in:rect(98,933,1724,86),face:medium,size:39,ink:white,align:.center)
+        optics.light.y = 0.62
     }
 }

@@ -23,7 +23,9 @@ final class Film {
         self.language = language
         p = plates
         assets = try Inputs(media)
-        guard assets.motion.count == Cut.demoFrames else { throw StudioError("跟镜数据与样片帧数不符") }
+        let clicks = assets.motion.indices.filter { assets.motion[$0].click_age_ms == 0 }
+        guard assets.motion.count >= Cut.demoFrames, clicks == Cut.clicks
+        else { throw StudioError("跟镜数据与样片时长或点击帧不符") }
     }
 
     func draw(frame: Int) throws -> Optics {
@@ -34,19 +36,18 @@ final class Film {
         p.c.saveGState()
         defer { p.c.restoreGState() }
         switch b {
-        case ..<Cut.pain: title(b, closing: false)
-        case ..<Cut.promise: bottleneck(b-Cut.pain)
-        case ..<Cut.demo: negative(b-Cut.promise, speed: false)
+        case ..<Cut.launch: title(b, closing: false)
+        case ..<Cut.picker: launch(b-Cut.launch)
+        case ..<Cut.editor: studio(b-Cut.picker, editing: false)
+        case ..<Cut.playback: studio(b-Cut.editor, editing: true)
         case ..<Cut.capture:
-            // Hold the original first and last frames on either side of the full 8 s take.
-            let index = min(Cut.demoFrames-1, max(0,frame-Cut.frame(Cut.playback)))
+            let index = frame-Cut.frame(Cut.playback)
             if demo == nil {
                 let last = frames.last { $0 < Cut.frame(Cut.capture) }!
-                let n = min(Cut.demoFrames,max(1,last-Cut.frame(Cut.playback)+1))
                 demo = try Player(assets.root.appendingPathComponent("recordly_vs_metal_short.mp4"),
-                                  comparison: true, frames: n)
+                                  comparison: true, frames: last-Cut.frame(Cut.playback)+1)
             }
-            viewport(b-Cut.demo, index, try demo!.read(index))
+            viewport(b-Cut.playback, index, try demo!.read(index))
         case ..<Cut.race:
             demo = nil
             var preview: CGImage?
@@ -59,8 +60,9 @@ final class Film {
                 preview = try live!.read(frame-Cut.frame(Cut.capture))
             } else { live = nil }
             capture(b-Cut.capture, preview)
-        case ..<Cut.faster: race(b, b < Cut.longRace ? .short : .long)
-        case ..<Cut.size: negative(b-Cut.faster, speed: true)
+        case ..<Cut.faster: race(b, .short)
+        case ..<Cut.platforms: impact(b-Cut.faster)
+        case ..<Cut.size: platforms(b-Cut.platforms)
         case ..<Cut.text: blocks(b-Cut.size)
         case ..<Cut.silicon: clarity(b-Cut.text)
         case ..<Cut.finale: silicon(b-Cut.silicon)
@@ -129,36 +131,26 @@ final class Film {
         }
     }
 
-    func negative(_ t: Double, speed: Bool) {
+    func impact(_ t: Double) {
         p.fill(rect(0,0,1920,1080),flash)
         optics.light.x = 1
         optics.light.z = Float(2.6*exp(-t*8))
         p.zoom(1+0.038*(1-spring(t*2))-0.005*t)
-        if speed {
-            let rows = [
-                (tr("导出快 6.8 倍","6.8× FASTER"),tr("8 秒自动跟镜 · 多核 x264 对比 Recordly","8s Auto-Zoom · Multi-Core x264 vs Recordly")),
-                (tr("能耗直降 84%","−84% ENERGY"),tr("24 秒硬件省电模式 · 25.6 J vs 160.6 J","24s · VideoToolbox · 25.6 J vs 160.6 J"))
-            ]
-            for (i,row) in rows.enumerated() {
-                let y = 97.0+459*Double(i)
-                if chinese {
-                    p.copy(row.0,in:rect(110,y,1700,261),face:song,size:244,ink:void,align:.center)
-                } else {
-                    let w = i == 0 ? 1395.0 : 1520.0
-                    p.display(row.0,rect(960-w/2,y+16,w,214),void,book,10)
-                }
-                p.copy(row.1,in:rect(90,y+279,1740,90),face:sans,size:52,ink:void,align:.center)
-            }
-            p.line(123,516,1797,516,void,3)
-        } else {
+        let rows = [
+            (tr("导出快 6.8 倍","6.8× FASTER"),tr("8 秒自动跟镜 · 多核 x264 对比 Recordly","8s Auto-Zoom · Multi-Core x264 vs Recordly")),
+            (tr("能耗直降 84%","−84% ENERGY"),tr("24 秒 · VideoToolbox 对比 Recordly · 25.6 J vs 160.6 J","24s · VideoToolbox vs Recordly · 25.6 J vs 160.6 J"))
+        ]
+        for (i,row) in rows.enumerated() {
+            let y = 97.0+459*Double(i)
             if chinese {
-                p.copy("原生重构 · 一步到位",in:rect(102,270,1716,302),face:song,size:208,ink:void,align:.center)
+                p.copy(row.0,in:rect(110,y,1700,261),face:song,size:244,ink:void,align:.center)
             } else {
-                p.display("BUILT NATIVE.",rect(113,260,1694,302),void,book,12)
+                let w = i == 0 ? 1395.0 : 1520.0
+                p.display(row.0,rect(960-w/2,y+16,w,214),void,book,10)
             }
-            p.copy(tr("点哪放哪  ·  零掉帧  ·  极速导出","AUTO-ZOOM  ·  ZERO DROPS  ·  6.8× FASTER"),
-                   in:rect(110,673,1700,132),face:sans,size:77,ink:void,align:.center,tracking:1)
+            p.copy(row.1,in:rect(90,y+279,1740,90),face:sans,size:52,ink:void,align:.center)
         }
+        p.line(123,516,1797,516,void,3)
     }
 
     func hits(_ b: Double) {
@@ -169,12 +161,11 @@ final class Film {
         optics.scan.w = 0.24
         p.zoom(1+0.055*(1-spring(t*2))+0.015*ease(t,0.84,1.48))
         if chinese {
-            let words = ["Mac 原生录屏","点哪放哪","快 6.8 倍","免费开源"]
+            let words = ["常驻悬浮开录","60 帧实时剪辑","最高 1,169 FPS","免费开源"]
             p.copy(words[i],in:rect(118,297,1684,455),face:song,size:337,ink:color,align:.center,tracking:5)
         } else {
-            let words = ["NATIVE MACOS","AUTO-ZOOM","6.8× FASTER","OPEN SOURCE"]
-            let w = [1640.0,1500,1590,1660][i]
-            p.display(words[i],rect(960-w/2,356,w,330),color,book,10)
+            let words = ["FLOATING HUD","60 FPS LIVE EDITOR","UP TO 1,169 FPS","OPEN SOURCE"]
+            p.copy(words[i],in:rect(95,311,1730,425),face:book,size:305,ink:color,align:.center,tracking:5)
         }
         for j in 0..<4 {
             p.fill(rect(882+Double(j)*42,884,30,6),j <= i ? color : steel.dim(0.3))

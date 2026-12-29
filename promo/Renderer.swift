@@ -7,6 +7,11 @@ struct Optics {
     var camera = SIMD4<Float>(0, 0, 0, 2)
     var scan = SIMD4<Float>(0, 0, 0, 1)
     var light = SIMD4<Float>(0, 1, 0, 1)
+    var clean = SIMD4<Float>.zero
+
+    mutating func protect(_ r: CGRect) {
+        clean = SIMD4(Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY))
+    }
 }
 
 final class Renderer {
@@ -136,13 +141,30 @@ final class Player {
 
 struct Inputs {
     struct Trial: Decodable { let tool: String; let ids: [Int] }
-    struct Key: Decodable { let scale: Double }
+    struct Key: Decodable { let scale, click_age_ms: Double }
+    let bar, picker, editor, inspector, sheet: CGImage
     let root: URL
     let codeCrop: CGImage
     let gaps: [Set<Int>]
     let motion: [Key]
     init(_ folder: URL) throws {
         root = folder
+        let ui = ProcessInfo.processInfo.environment["PROMO_UI"].map { URL(fileURLWithPath: $0) }
+            ?? folder.deletingLastPathComponent().appendingPathComponent("ui-shots")
+        func shot(_ name: String, _ w: Int = 2560, _ h: Int = 1600) throws -> CGImage {
+            let url = ui.appendingPathComponent(name + ".png")
+            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(src, 0, options),
+                  image.width == w, image.height == h
+            else { throw StudioError("需要 \(w)×\(h) 的原生截图 \(url.path)") }
+            return image
+        }
+        bar = try shot("05_floating_launch_bar", 1164, 104)
+        picker = try shot("01_capture_hud")
+        editor = try shot("02_editor_overview")
+        inspector = try shot("03_editor_zoom_tab")
+        sheet = try shot("04_export_sheet")
         guard let src = CGImageSourceCreateWithURL(folder.appendingPathComponent("frames/code_2x.png") as CFURL, nil),
               let frame = CGImageSourceCreateImageAtIndex(src,0,nil),
               let crop = frame.cropping(to: rect(0,864,1136,864))
