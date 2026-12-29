@@ -4,7 +4,7 @@
 直接调用 .build/blood.dylib 与 .build/rust.dylib 的 suggest_zooms，并跑 timeline/plan.py。
 两个引擎必须给出相同结果。只使用 Python 3.9+ 标准库。
 
-    PATH="$PWD/.build/local-bin:$PATH" python3 timeline/test_plan.py
+    python3 timeline/test_plan.py
 """
 
 import hashlib
@@ -23,6 +23,16 @@ import plan  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEMO = os.path.join(REPO, "examples", "demo")
 NORM = plan.NORM
+
+
+def load_json(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
 
 
 def suggest(engine, clicks, reserved, duration, out_n=None):
@@ -266,14 +276,15 @@ class Command(unittest.TestCase):
 
     def test_demo_project_both_engines_keep_original(self):
         original = os.path.join(DEMO, "project.json")
-        digest = hashlib.sha256(open(original, "rb").read()).digest()
+        with open(original, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).digest()
         manuals = []
         for engine in plan.ENGINES:
             out = os.path.join(self.work, f"{engine}.duojing")
             rc, stdout, stderr = self.run_plan([original, out, "--engine", engine])
             self.assertEqual(rc, 0, stderr)
             self.assertIn("已关闭自动缩放", stdout)
-            data = json.load(open(out, encoding="utf-8"))
+            data = load_json(out)
             self.assertFalse(data["autoZoom"])
             for key in ("input", "trace", "webcam"):
                 self.assertEqual(
@@ -282,7 +293,8 @@ class Command(unittest.TestCase):
                     key,
                 )
             manuals.append(data["manual"])
-            self.assertEqual(hashlib.sha256(open(original, "rb").read()).digest(), digest)
+            with open(original, "rb") as handle:
+                self.assertEqual(hashlib.sha256(handle.read()).digest(), digest)
         self.assertEqual(manuals[0], manuals[1])
         self.assertEqual(manuals[0], [
             {"start": 0.9, "end": 4.6, "x": 0.218, "y": 0.6819},
@@ -296,7 +308,7 @@ class Command(unittest.TestCase):
         out = os.path.join(self.work, "e0-out.json")
         rc, stdout, stderr = self.run_plan([src, out, "--engine", "rust"])
         self.assertEqual(rc, 0, stderr)
-        data = json.load(open(out, encoding="utf-8"))
+        data = load_json(out)
         self.assertEqual(data["manual"][0]["start"], 0.9)
         self.assertEqual(data["manual"][0]["end"], 4.6)
         self.assertTrue(data["trace"].endswith("trace.csv"))
@@ -316,7 +328,7 @@ class Command(unittest.TestCase):
             out = os.path.join(self.work, f"{engine}.json")
             rc, _, stderr = self.run_plan([src, out, "--engine", engine, "--trace", trace])
             self.assertEqual(rc, 0, stderr)
-            outs.append(json.load(open(out, encoding="utf-8")))
+            outs.append(load_json(out))
         self.assertEqual(outs[0], outs[1])
         self.assertEqual(outs[0]["manual"], [{"start": 1.5, "end": 2.0, "x": 0.2, "y": 0.3}])
         self.assertFalse(outs[0]["autoZoom"])
@@ -329,7 +341,7 @@ class Command(unittest.TestCase):
         out = os.path.join(self.work, "out.json")
         rc, _, stderr = self.run_plan([src, out, "--engine", "blood", "--trace", trace])
         self.assertEqual(rc, 0, stderr)
-        manual = json.load(open(out, encoding="utf-8"))["manual"]
+        manual = load_json(out)["manual"]
         self.assertEqual(manual, [{"start": 2.0, "end": 5.0, "x": 0.500001, "y": 0.25}])
 
     def test_boundary_cases_through_cli(self):
@@ -355,7 +367,7 @@ class Command(unittest.TestCase):
                 out = os.path.join(self.work, f"{name}-{engine}.json")
                 rc, _, stderr = self.run_plan([src, out, "--engine", engine, "--trace", trace])
                 self.assertEqual(rc, 0, stderr)
-                self.assertEqual(json.load(open(out, encoding="utf-8"))["manual"], expected, name)
+                self.assertEqual(load_json(out)["manual"], expected, name)
 
     def test_click_at_trim_end_is_excluded(self):
         trace = self.write_trace("edge.csv", "time_ms,x,y,click\n1000,0.25,0.75,1\n")
@@ -363,7 +375,7 @@ class Command(unittest.TestCase):
         out = os.path.join(self.work, "out.json")
         rc, _, stderr = self.run_plan([src, out, "--engine", "rust", "--trace", trace])
         self.assertEqual(rc, 0, stderr)
-        self.assertEqual(json.load(open(out, encoding="utf-8"))["manual"], [])
+        self.assertEqual(load_json(out)["manual"], [])
 
     def test_short_suggestion_is_kept_beside_manual(self):
         trace = self.write_trace("z.csv", "time_ms,x,y,click\n1,0.5,0.25,1\n")
@@ -375,7 +387,7 @@ class Command(unittest.TestCase):
         rc, stdout, stderr = self.run_plan([src, out, "--engine", "blood", "--trace", trace])
         self.assertEqual(rc, 0, stderr)
         self.assertNotIn("已忽略", stdout)
-        self.assertEqual(json.load(open(out, encoding="utf-8"))["manual"], [
+        self.assertEqual(load_json(out)["manual"], [
             {"start": 0.001, "end": 0.002, "x": 0.5, "y": 0.25},
             {"start": 0.00115, "end": 0.05, "x": 0.2, "y": 0.3},
         ])
@@ -392,7 +404,7 @@ class Command(unittest.TestCase):
         out = os.path.join(out_dir, "q.json")
         rc, _, stderr = self.run_plan([src, out, "--engine", "rust"])
         self.assertEqual(rc, 0, stderr)
-        data = json.load(open(out, encoding="utf-8"))
+        data = load_json(out)
         self.assertEqual(data["input"], os.path.abspath(self.video))
         self.assertEqual(os.path.normpath(os.path.join(out_dir, data["trace"])), trace)
         self.assertEqual(data["webcam"], os.path.join("..", "in", "cam.mov"))
@@ -409,20 +421,21 @@ class Command(unittest.TestCase):
         rc, _, stderr = self.run_plan([src, os.path.join(self.work, "missing", "o.json"), "--engine", "blood"])
         self.assertEqual(rc, 1)
         self.assertIn("输出目录不存在", stderr)
-        self.assertEqual(open(src, encoding="utf-8").read()[:1], "{")
+        self.assertEqual(read_text(src)[:1], "{")
 
     def test_force_overwrites_only_the_output(self):
         src = self.write_project("p.json", {"input": "v.mp4", "end": 2})
         trace = self.write_trace("t.csv", "time_ms,x,y,click\n10,0.1,0.2,1\n")
         out = os.path.join(self.work, "out.json")
-        open(out, "w", encoding="utf-8").write("旧内容")
+        with open(out, "w", encoding="utf-8") as handle:
+            handle.write("旧内容")
         rc, _, stderr = self.run_plan([src, out, "--engine", "blood", "--trace", trace])
         self.assertEqual(rc, 1, stderr)
-        self.assertEqual(open(out, encoding="utf-8").read(), "旧内容")
+        self.assertEqual(read_text(out), "旧内容")
         rc, _, stderr = self.run_plan([src, out, "--engine", "rust", "--trace", trace, "--force"])
         self.assertEqual(rc, 0, stderr)
-        self.assertFalse(json.load(open(out, encoding="utf-8"))["autoZoom"])
-        self.assertTrue(open(out, encoding="utf-8").read().endswith("\n"))
+        self.assertFalse(load_json(out)["autoZoom"])
+        self.assertTrue(read_text(out).endswith("\n"))
 
     def test_rejects_bad_trace_and_project(self):
         src = self.write_project("p.json", {"input": "v.mp4", "end": 2})
@@ -461,7 +474,7 @@ class Command(unittest.TestCase):
         out = os.path.join(self.work, "out.json")
         rc, _, stderr = self.run_plan([src, out, "--engine", "blood", "--trace", path])
         self.assertEqual(rc, 0, stderr)
-        self.assertEqual(json.load(open(out, encoding="utf-8"))["manual"][0]["x"], 0.25)
+        self.assertEqual(load_json(out)["manual"][0]["x"], 0.25)
 
     def test_missing_library(self):
         src = self.write_project("p.json", {"input": "v.mp4", "end": 1, "trace": "t.csv"})
