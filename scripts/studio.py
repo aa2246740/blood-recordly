@@ -18,9 +18,11 @@ import math
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from studio_project import (
@@ -29,6 +31,7 @@ from studio_project import (
     N_PARAMS,
     N_STATE,
     Clip,
+    caption_segments,
     captions_at,
     load_project,
     load_trace,
@@ -38,6 +41,7 @@ from studio_project import (
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINES = ("blood", "rust")
+MASK_DEVICES = {"auto": 0, "ane": 1, "cpu": 2, "gpu": 3}
 U32 = ctypes.c_uint32
 U32Ptr = ctypes.POINTER(U32)
 
@@ -198,9 +202,35 @@ def stop_pipe(proc: subprocess.Popen) -> None:
         if stream is not None:
             try:
                 stream.close()
-            except BrokenPipeError:
+            except ConnectionError:
                 pass
     proc.wait()
+
+
+def video_pipe(cmd: Sequence[str], *, encode: bool) -> subprocess.Popen:
+    """在 macOS 上用本机套接字传 RGBA，避免每帧被小管道反复阻塞。"""
+    def launch(stream):
+        if encode:
+            return subprocess.Popen(cmd, stdin=stream, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        return subprocess.Popen(cmd, stdout=stream, stderr=subprocess.PIPE)
+
+    if sys.platform != "darwin":
+        return launch(subprocess.PIPE)
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        try:
+            writer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+            reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        except OSError:
+            return launch(subprocess.PIPE)
+        # 子进程只继承自己的一端。父端随原有的 stdin/stdout 关闭，负责发送 EOF。
+        if encode:
+            proc = launch(reader)
+            proc.stdin = os.fdopen(writer.detach(), "wb")
+        else:
+            proc = launch(writer)
+            proc.stdout = os.fdopen(reader.detach(), "rb")
+        return proc
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +272,7 @@ class FrameDecoder:
                "-map", "0:v:0", "-vf", ",".join(filters), "-frames:v", str(self.clip.frame_count - index),
                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
         try:
-            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self._proc = video_pipe(cmd, encode=False)
         except OSError as exc:
             raise StudioError(f"无法启动 ffmpeg 解码 {self.info.path}：{exc.strerror or exc}") from None
         self.index = index
@@ -341,6 +371,22 @@ class CaptionBank:
         with open(self._js, "w", encoding="utf-8") as f:
             f.write(_CAPTION_JS)
         self._cache: Dict[str, Tuple[ctypes.Array, int, int]] = {}
+        self._pending: Dict[str, Future] = {}
+        self._worker: Optional[ThreadPoolExecutor] = None
+
+    def prepare(self, job: Job, start: int, count: int) -> None:
+        """导出时让一个后台线程提前画字幕。只预览一帧时按需绘制。"""
+        self._worker = ThreadPoolExecutor(max_workers=1)
+        for seg in caption_segments(job.project.captions, job.clip):
+            frame = max(start, math.ceil(seg.t0 * job.clip.fps))
+            if frame >= start + count or frame >= seg.t1 * job.clip.fps:
+                continue
+            if seg.text not in self._pending:
+                self._pending[seg.text] = self._worker.submit(self._draw, seg.text, len(self._pending))
+
+    def close(self) -> None:
+        if self._worker:
+            self._worker.shutdown(cancel_futures=True)
 
     def get(self, text: str) -> Optional[Tuple[ctypes.Array, int, int]]:
         if not text:
@@ -348,7 +394,13 @@ class CaptionBank:
         hit = self._cache.get(text)
         if hit is not None:
             return hit
-        png = os.path.join(self.work, f"cap-{len(self._cache):03d}.png")
+        pending = self._pending.pop(text, None)
+        layer = pending.result() if pending else self._draw(text, len(self._cache) + len(self._pending))
+        self._cache[text] = layer
+        return layer
+
+    def _draw(self, text: str, index: int) -> Tuple[ctypes.Array, int, int]:
+        png = os.path.join(self.work, f"cap-{index:03d}.png")
         proc = run(["osascript", "-l", "JavaScript", self._js, text,
                     str(self.max_w), str(self.font), png], timeout=30)
         if proc.returncode != 0 or not os.path.isfile(png):
@@ -364,13 +416,43 @@ class CaptionBank:
                    "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], timeout=30)
         if raw.returncode != 0 or len(raw.stdout) != w * h * 4:
             raise StudioError("字幕 PNG 解成原始像素失败")
-        self._cache[text] = ((U32 * (w * h)).from_buffer_copy(raw.stdout), w, h)
-        return self._cache[text]
+        return (U32 * (w * h)).from_buffer_copy(raw.stdout), w, h
 
 
 # ---------------------------------------------------------------------------
 # 画中画布局
 # ---------------------------------------------------------------------------
+
+class PersonMask:
+    """只在主动选择抠像时加载 Vision。画中画与字幕仍由所选引擎合成。"""
+
+    def __init__(self, device: str) -> None:
+        try:
+            self.lib = ctypes.CDLL(os.path.join(REPO_ROOT, ".build", "person_mask.dylib"))
+        except OSError as exc:
+            raise StudioError(f"无法加载人物抠像模块，请先执行 make app：{exc}") from None
+        self.lib.mask_create.argtypes = [ctypes.c_int32]
+        self.lib.mask_create.restype = ctypes.c_void_p
+        self.lib.mask_apply.argtypes = [ctypes.c_void_p, U32Ptr, ctypes.c_size_t, ctypes.c_int32, ctypes.c_int32]
+        self.lib.mask_apply.restype = ctypes.c_int32
+        self.lib.mask_release.argtypes = [ctypes.c_void_p]
+        self.lib.mask_release.restype = None
+        self.handle = self.lib.mask_create(MASK_DEVICES[device])
+        self.has_foreground = False
+        if not self.handle:
+            raise StudioError(f"本机 Vision 不支持使用 {device.upper()} 抠像，请改用自动选择或关闭抠像")
+
+    def apply(self, pixels: ctypes.Array, width: int, height: int) -> None:
+        status = self.lib.mask_apply(self.handle, pixels, len(pixels), width, height)
+        if not status:
+            raise StudioError("Vision 人物抠像失败，请关闭抠像后重试")
+        self.has_foreground |= status == 2
+
+    def close(self) -> None:
+        if self.handle:
+            self.lib.mask_release(self.handle)
+            self.handle = None
+
 
 def _even(n: int) -> int:
     return n - (n % 2)
@@ -442,8 +524,11 @@ def mix_audio(ffmpeg: str, info: VideoInfo, clip, dest_wav: str) -> bool:
 # ---------------------------------------------------------------------------
 
 class Job:
-    def __init__(self, project_path: str, engine_name: str) -> None:
+    def __init__(self, project_path: str, engine_name: str, cutout: Optional[str] = None) -> None:
         self.project = load_project(project_path)
+        if cutout and not self.project.webcam:
+            raise StudioError("人物抠像需要先添加画中画视频")
+        self.cutout = cutout
         self.engine = Engine(engine_name)
         if not os.path.isfile(self.project.input):
             raise StudioError(f"找不到源视频：{self.project.input}")
@@ -505,12 +590,17 @@ class Renderer:
             self.pip_box = (pw, ph, px, py)
             self.cam = FrameDecoder(ffmpeg, job.webcam, pw, ph, job.clip, hold_last=True)
         self.captions = CaptionBank(ffmpeg, work, self.w) if job.project.captions else None
+        self.mask = PersonMask(job.cutout) if job.cutout else None
         self._cursor = 0  # 下一帧输出序号；状态必须按这个顺序更新
 
     def close(self) -> None:
         self.decoder.close()
         if self.cam is not None:
             self.cam.close()
+        if self.mask is not None:
+            self.mask.close()
+        if self.captions is not None:
+            self.captions.close()
 
     def _engine(self, out_index: int, src: ctypes.Array) -> None:
         self.job.planner.fill_frame(self.params, self.job.clip, out_index)
@@ -550,6 +640,8 @@ class Renderer:
         if self.cam is not None and self.pip_box is not None:
             blob = self.cam.frame_at(out_index)
             pw, ph, px, py = self.pip_box
+            if self.mask is not None:
+                self.mask.apply(blob, pw, ph)
             self.job.engine.blit(self.dst, self.w, self.h, blob, pw, ph, px, py)
         if self.captions is not None:
             text = captions_at(self.job.project.captions, self.job.clip.source_time(out_index))
@@ -564,6 +656,8 @@ class Renderer:
 def render_range(job: Job, ffmpeg: str, work: str, start: int, count: int, sink) -> None:
     renderer = Renderer(job, ffmpeg, work)
     try:
+        if renderer.captions is not None and count > 1:
+            renderer.captions.prepare(job, start, count)
         if start:
             renderer.warmup(start)
         for k in range(count):
@@ -572,6 +666,8 @@ def render_range(job: Job, ffmpeg: str, work: str, start: int, count: int, sink)
             done = k + 1
             if done == 1 or done == count or done % 30 == 0:
                 progress(f"渲染 {done}/{count}")
+        if renderer.mask and not renderer.mask.has_foreground:
+            raise StudioError("画中画里没有识别到人物，请改用真人视频或关闭抠像")
     finally:
         renderer.close()
 
@@ -599,7 +695,7 @@ def encode_mp4(ffmpeg: str, job: Job, work: str, dest: str) -> None:
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", "-r", str(job.clip.fps), dest]
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        proc = video_pipe(cmd, encode=True)
     except OSError as exc:
         raise StudioError(f"无法启动 ffmpeg：{exc.strerror or exc}") from None
     try:
@@ -607,7 +703,7 @@ def encode_mp4(ffmpeg: str, job: Job, work: str, dest: str) -> None:
         try:
             render_range(job, ffmpeg, work, 0, job.nframes(), proc.stdin.write)
             proc.stdin.close()
-        except BrokenPipeError:
+        except ConnectionError:
             raise StudioError("MP4 编码进程提前退出") from None
         err = proc.stderr.read()
         if proc.wait() != 0:
@@ -678,13 +774,15 @@ def cmd_preview(project_path: str, output: str, engine_name: str, time_s: float)
     progress(f"预览已写入 {output}（{job.w}x{job.h}，源 {time_s:g}s，帧 {index}，引擎 {engine_name}）")
 
 
-def cmd_export(project_path: str, output: str, engine_name: str) -> None:
+def cmd_export(project_path: str, output: str, engine_name: str, cutout: Optional[str] = None) -> None:
     ext = os.path.splitext(output)[1].lower()
     if ext not in (".mp4", ".gif"):
         raise StudioError("导出只支持 .mp4 和 .gif")
     ffmpeg = tool("ffmpeg")
     tool("ffprobe")
-    job = Job(project_path, engine_name)
+    job = Job(project_path, engine_name, cutout)
+    if cutout:
+        progress(f"画中画人物抠像已开启，Vision 主阶段使用 {cutout.upper()}")
     work = tempfile.mkdtemp(prefix="studio-export-")
     tmp = output + ".part" + ext
     try:
@@ -710,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("project")
     ex.add_argument("output")
     ex.add_argument("--engine", required=True, choices=ENGINES)
+    ex.add_argument("--cutout", choices=MASK_DEVICES, help="移除画中画背景，选择 Vision 主阶段设备")
     pv = sub.add_parser("preview", help="渲染源视频某一秒的一帧 PNG")
     pv.add_argument("project")
     pv.add_argument("output")
@@ -725,7 +824,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         args = build_parser().parse_args(argv)
         if args.cmd == "export":
-            cmd_export(args.project, args.output, args.engine)
+            cmd_export(args.project, args.output, args.engine, args.cutout)
         else:
             cmd_preview(args.project, args.output, args.engine, args.time)
     except StudioError as exc:

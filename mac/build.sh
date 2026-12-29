@@ -48,6 +48,7 @@ build_app() {
     -framework SwiftUI -framework AppKit -framework AVFoundation -framework AVKit \
     -framework ScreenCaptureKit -framework CoreMedia -framework QuartzCore -framework UniformTypeIdentifiers \
     $(all_sources | tr '\n' ' ') -o "$WORK/$EXE"
+  swiftc "${COMMON[@]}" "${OPT[@]}" -emit-library mac/Tools/PersonMask.swift -o .build/person_mask.dylib
 
   build_icon
 
@@ -70,7 +71,7 @@ build_app() {
     echo "  ⚠️ 未找到 scripts/studio.py，开发模式下运行时将回退到仓库目录"
   fi
   local lib
-  for lib in blood rust; do
+  for lib in blood rust person_mask; do
     if [[ -f ".build/${lib}.dylib" ]]; then
       mkdir -p "$stage/Contents/Resources/.build"
       cp ".build/${lib}.dylib" "$stage/Contents/Resources/.build/${lib}.dylib"

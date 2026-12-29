@@ -178,6 +178,11 @@ func testCLIArguments() throws {
         [script.path, "export", project.path, mp4.path, "--engine", "rust"]
     )
     Check.eq(
+        "抠像只在导出时显式开启",
+        cli.exportArguments(script: script, project: project, output: mp4, engine: .blood, cutout: true),
+        [script.path, "export", project.path, mp4.path, "--engine", "blood", "--cutout", "ane"]
+    )
+    Check.eq(
         "预览参数",
         cli.previewArguments(script: script, project: project, output: png, engine: .blood, time: 1.25),
         [script.path, "preview", project.path, png.path, "--engine", "blood", "--time", "1.25"]

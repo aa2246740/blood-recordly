@@ -39,6 +39,7 @@ final class AppModel: ObservableObject {
     @Published var playing = false
     @Published var engine: RenderEngine = .blood
     @Published var outputFormat: OutputFormat = .mp4
+    @Published var cutout = false
     @Published var toolchain = Toolchain.detect()
     @Published var previewImage: NSImage?
     @Published var previewBusy = false
@@ -294,6 +295,7 @@ final class AppModel: ObservableObject {
 
     func beginExport() {
         guard project != nil else { return }
+        if exporter == nil { cutout = false }
         showExport = true
     }
 
@@ -304,11 +306,13 @@ final class AppModel: ObservableObject {
         exportPhase = .running
         exportLog = ["正在用 \(engine.displayName) 导出 \(outputFormat.displayName)…"]
         let engine = self.engine
+        let cutout = self.cutout && p.webcamURL != nil
         Task { [weak self] in
             guard let self else { return }
             defer { self.exporter = nil }
             do {
-                let result = try await self.studio.export(project: p, to: destination, engine: engine, runner: runner) { line in
+                let result = try await self.studio.export(project: p, to: destination, engine: engine,
+                                                          runner: runner, cutout: cutout) { line in
                     Task { @MainActor in
                         self.exportLog.append(line)
                         if self.exportLog.count > 40 { self.exportLog.removeFirst(self.exportLog.count - 40) }
