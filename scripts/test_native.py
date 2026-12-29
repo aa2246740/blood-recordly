@@ -102,7 +102,8 @@ class NativeExportTests(unittest.TestCase):
             video = streams["video"]
             self.assertEqual((video["width"], video["height"]), (640, 360))
             self.assertEqual(int(video["nb_frames"]), 60 if speed == 0.5 else 20)
-            self.assertAlmostEqual(float(streams["audio"]["duration"]), 1.23 / speed, delta=0.001)
+            # Allow sub-frame AAC packet quantization variance (<15 ms vs 21.3 ms AAC frame) across macOS 26/27.
+            self.assertAlmostEqual(float(streams["audio"]["duration"]), 1.23 / speed, delta=0.015)
 
     def test_preview_layers_and_native_dispatch(self):
         target = self.folder / "preview.png"

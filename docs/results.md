@@ -1,6 +1,6 @@
 # Cursor 云端 Mac 实测
 
-本次在 Apple M5 Pro (Virtual)、macOS 26.6.2、arm64 上运行。完整测试对应[提交 52bbcae](https://github.com/aa2246740/blood-recordly/commit/52bbcaec53dc3fdd4427e4d57a723014758f5902)。参见[云端计时摘要](./bench-summary.json)与[复现方法](../bench/README.md)。
+本次在 Apple M5 Pro (Virtual)、macOS 26.6.2、arm64 上运行（早期 Blood vs Rust 兼容引擎对照；新版 Metal + 多核 x264 三平台实测见 [已测平台报告](./platforms.md)）。完整测试对应[提交 52bbcae](https://github.com/aa2246740/metal-rec/commit/52bbcaec53dc3fdd4427e4d57a723014758f5902)。参见[云端计时摘要](./bench-summary.json)与[复现方法](../bench/README.md)。
 
 | 负载 | Blood 中位数 | Rust 中位数 | Blood P95 | Rust P95 | 轮数 | 结果 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -40,7 +40,7 @@
 
 ## 补充实验 · 本机导出优化前后
 
-这组单独在 Apple M1、macOS 27.3.1、FFmpeg 9.1 和系统 Python 3.9.6 上测量。没有和云端轮次合并，也没有运行原版 Recordly。取同一个 8 秒、720p、30 fps 的[示例工程](../examples/demo/project.json)，包含中文、画中画和缩放，无音轨。两个版本加载相同的发布库，只切换到[前一提交](https://github.com/aa2246740/blood-recordly/commit/6e587a2ce441aa6dccadb537cd520cea9db10294)的媒体脚本或此次脚本。旧版由 Python 逐像素叠加图层，新版把这一步放入各自的原生库，并减少整帧内存复制、改用时间戳取样。数字表示这些改动合计的效果。
+这组单独在 Apple M1、macOS 27.3.1、FFmpeg 9.1 和系统 Python 3.9.6 上测量。没有和云端轮次合并，也没有运行原版 Recordly。取同一个 8 秒、720p、30 fps 的[示例工程](../examples/demo/project.json)，包含中文、画中画和缩放，无音轨。两个版本加载相同的发布库，只切换到[前一提交](https://github.com/aa2246740/metal-rec/commit/6e587a2ce441aa6dccadb537cd520cea9db10294)的媒体脚本或此次脚本。旧版由 Python 逐像素叠加图层，新版把这一步放入各自的原生库，并减少整帧内存复制、改用时间戳取样。数字表示这些改动合计的效果。
 
 | 示例导出 | 改动前 | 改动后 | 耗时减少 |
 | --- | ---: | ---: | ---: |
