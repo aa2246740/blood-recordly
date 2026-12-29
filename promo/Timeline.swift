@@ -2,26 +2,30 @@ import Foundation
 
 // One clock for cuts, score and shutter. All audio events keep sub-frame accuracy.
 enum Cut {
-    static let bpm = 128.0
+    static let bpm = 120.0
     static let beat = 60.0 / bpm
     static let fps = 60
     static let sampleRate = 48_000
-    static let count = frame(90)
-    static let tests = 10.0
-    static let zero = 19.0
-    static let memory = 20.1875
-    static let code = 25.0
-    static let metrics = 28.0
-    static let capture = 32.0
-    static let race = 44.0
-    static let longRace = 49.0
-    static let faster = 54.0
-    static let size = 56.0
-    static let text = 62.0
-    static let demo = 67.0
-    static let finale = 80.0
-    static let endTitle = 84.0
+
+    static let pain = 12.0
+    static let promise = 20.0
+    static let demo = 23.0
+    static let playback = 25.0
+    static let demoFrames = 480
     static let clicks = [84, 216]
+    static let capture = 43.0
+    static let result = 47.0
+    static let race = 56.0
+    static let longRace = 64.0
+    static let faster = 70.0
+    static let size = 74.0
+    static let text = 82.0
+    static let silicon = 90.0
+    static let finale = 100.0
+    static let card = 1.5
+    static let endTitle = 106.0
+    static let end = 112.0
+    static let count = frame(end)
     static func frame(_ b: Double) -> Int { Int((b * beat * Double(fps)).rounded()) }
     static func sample(_ b: Double) -> Int { Int((b * beat * Double(sampleRate)).rounded()) }
     static func elapsed(_ frame: Int) -> Double { Double(frame) / Double(fps) / beat }
@@ -47,4 +51,17 @@ struct StudioError: LocalizedError {
 }
 func logStudio(_ text: String) {
     FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+// Wall-clock measurements and musical timing stay coupled across picture and sound.
+struct ExportRace {
+    let start, finish, ours, recordly: Double
+    static let short = ExportRace(start: Cut.race, finish: Cut.longRace, ours: 0.99, recordly: 6.74)
+    static let long = ExportRace(start: Cut.longRace, finish: Cut.faster, ours: 2.48, recordly: 15.33)
+    var isLong: Bool { start == Cut.longRace }
+    var launch: Double { start + 0.24 }
+    var span: Double { finish - launch - 0.86 }
+    var firstLock: Double { launch + span * ours/recordly }
+    var secondLock: Double { launch + span }
+    func elapsed(_ b: Double) -> Double { max(0, b-launch)/span * recordly }
 }

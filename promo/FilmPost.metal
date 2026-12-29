@@ -111,7 +111,8 @@ kernel void expose(texture2d<float, access::sample> plate [[texture(0)]],
                 float3 mirror = plate.sample(linearClamp,ref).rgb;
                 float3 haze = nearField.sample(linearClamp,ref).rgb;
                 float3 veil = farField.sample(linearClamp,ref).rgb;
-                float fade = (1.-smoothstep(.01,h < 600. ? .66 : 1.15,f))*o.camera.z;
+                // Leave the lower line of product copy on quiet black.
+                float fade = (1.-smoothstep(.01,h < 500. ? .51 : .64,f))*o.camera.z;
                 col += (mix(mirror,haze,.28+f*.39)+.33*veil)*(.46+.31*slope)*fade;
                 float caustic = pow(saturate(.42+1.28*slope),7.);
                 col += caustic*(ember*.57+veil*.64)*env*fade;

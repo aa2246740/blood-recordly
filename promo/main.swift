@@ -7,10 +7,13 @@ func run() throws {
         try AudioSynth().write(to: URL(fileURLWithPath:args[2]))
         return
     }
+    guard args.count >= 5, args[1] == "frames", args[3] == "--lang",
+          let language = Language(rawValue: args[4])
+    else { throw StudioError("请指定 --lang zh 或 --lang en") }
     let gpu = try Renderer()
-    let selected = args.dropFirst(3).compactMap { Int($0) }
+    let selected = args.dropFirst(5).compactMap { Int($0) }
     let frames = selected.isEmpty ? Array(0..<Cut.count) : Array(Set(selected)).sorted()
-    let film = try Film(gpu.canvas,media:URL(fileURLWithPath:args[2]), frames:frames)
+    let film = try Film(gpu.canvas,media:URL(fileURLWithPath:args[2]), frames:frames, language:language)
     let start = ProcessInfo.processInfo.systemUptime
     for i in frames {
         try autoreleasepool {

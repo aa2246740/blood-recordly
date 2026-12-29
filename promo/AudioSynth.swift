@@ -136,7 +136,7 @@ final class AudioSynth {
     private func score() {
         let chords = [[52,59,62,66],[48,55,59,64],[50,57,62,64],[47,54,59,62]]
         let roots = [28,24,26,23]
-        let route = [0,0,1,1,3,0,2,1,0,2,3,0,0,1,2,3,0,1,2,0,3]
+        let route = [0,0,1,1,3,0, 0,1,2,1,3, 0,2,3, 0,0,1,3, 0,1,2,0, 1,2,3]
         let order = [0,1,3,2,1,0,2,3,0,3,1,2,3,2,0,1]
         for bar in 0..<route.count {
             let key = route[bar], chord = chords[key]
@@ -144,9 +144,9 @@ final class AudioSynth {
             drone(barStart,chord,bars:1,gain:bar < 2 ? 0.021 : 0.028)
             for j in 0..<16 {
                 let b = barStart+Double(j)/4
-                let showcase = b >= 67 && b < 80
-                let build = (b >= 16 && b < 19) || (b >= 51 && b < 54)
-                if b < 3 || b >= 80 || (b >= 18.5 && b < 20) || (b >= 53.5 && b < 55) { continue }
+                let showcase = b >= Cut.demo && b < Cut.capture
+                let build = (b >= 17 && b < 20) || (b >= 67 && b < 70)
+                if b < 3 || (b >= 19.5 && b < 21) || (b >= 69.5 && b < 71) || b > 99.5 { continue }
                 if j.isMultiple(of:4) {
                     bass(b,roots[key] + (j == 12 && bar%2 == 1 ? 12 : 0),showcase ? 0.174 : 0.255)
                     if b >= 8 && (!showcase || j.isMultiple(of:8)) { kick(b,showcase ? 0.73 : 1) }
@@ -156,7 +156,7 @@ final class AudioSynth {
                     let open = j%4 == 2
                     tick(b,0.71*sin(Double(j)*3.23),open ? 0.147 : 0.081,open ? 0.043 : 0.016)
                 }
-                let full = b >= 25 && b < 67
+                let full = b >= Cut.capture && b < Cut.silicon
                 if (j%4 == 2 || j%8 == 0 || (full && [3,5,9,15].contains(j)) || build) {
                     let step = order[(j+bar*3)%16]
                     let octave = (j == 5 || j == 15 || build) ? 24 : 12
@@ -166,51 +166,54 @@ final class AudioSynth {
                 }
             }
         }
-        for b in [1.0,2,10,19,20,25,28,32,35,44,49,54,56,62,67,80,81,82,83,84] {
-            impact(b,[2,19,54,84].contains(b) ? 0.67 : 0.34)
+        for b in [1.0,2,Cut.pain,Cut.promise,Cut.demo,Cut.capture,Cut.result,
+                  Cut.race,Cut.longRace,Cut.faster,Cut.size,Cut.text,Cut.silicon,Cut.endTitle] {
+            impact(b,[2,Cut.promise,Cut.faster,Cut.endTitle].contains(b) ? 0.67 : 0.34)
         }
-        for b in [19.0,54,80,84] {
+        for b in [Cut.promise,Cut.faster,Cut.finale,Cut.endTitle] {
             sweep(b-2,2,0.42,rising:true)
-            kick(b,1.18)
+            if b != Cut.finale { kick(b,1.18) }
         }
-        sweep(0.04,1.3,0.36,rising:true)
-        sweep(1.37,1.22,0.31,rising:false)
-        for j in 0..<12 { tick(4.61+Double(j)*0.191,0.12,0.09,0.009) }
-        for b in [0.46,2.45,11.6,20.65,21.07,21.51,28.21,29,35.26,36,36.94,58.45,59.12,62.39] {
+        sweep(0.04,1.14,0.36,rising:true)
+        sweep(1.18,1.22,0.31,rising:false)
+        for b in [0.46,2.43,12.48,12.96,24.45,76.68,77.79,82.45,90.44,90.88,91.32] {
             relay(b)
         }
-        for b in [Cut.race,Cut.longRace] {
-            let ratio = b == Cut.race ? 0.99/6.74 : 2.48/15.33
-            relay(b+0.18+ratio*4.07,0.43,0.23)
-            relay(b+4.25,0.32,0.55)
+        for race in [ExportRace.short,ExportRace.long] {
+            relay(race.firstLock,0.43,0.23)
+            relay(race.secondLock,0.32,0.55)
         }
-        for j in 0..<3 {
-            let b = Cut.code+Double(j)/0.365
-            let span = min(1/0.365,Cut.capture-b)*Cut.beat
-            voice(b,duration:span,level:0.077,pan:0.39,dry:true) { t in
+        for (b,beats) in [(Cut.result-0.82,0.82),(Cut.silicon+1.9,2.7)] {
+            let span = beats*Cut.beat
+            voice(b,duration:span,level:0.071,pan:0.39,dry:true) { t in
                 let chirp = 1455*t-560*t*t/span
                 return sin(tau*chirp)*env(t,0.039,0.71)*ease(t,span,span-0.14)
             }
         }
+        // The lens starts to move before each pointer lands. Keep the mechanical
+        // tick on the exact source frame, even between beats.
         for frame in Cut.clicks {
-            let b = Cut.elapsed(Cut.frame(Cut.demo)+frame)
-            relay(b,0.39,frame == 84 ? -0.57 : 0.54)
+            let b = Cut.elapsed(Cut.frame(Cut.playback)+frame)
+            sweep(b-1.5,1.26,0.105,rising:true)
+            relay(b,0.43,frame == Cut.clicks.first ? -0.57 : 0.54)
         }
+        sweep(Cut.playback+11.65,1.5,0.12,rising:false)
         for (i,n) in [52,59,62,66].enumerated() {
-            let b = 80.0+Double(i)
+            let b = Cut.finale+Double(i)*Cut.card
+            impact(b,0.36)
             kick(b)
             pluck(b,n,0.19,0)
             bass(b,28,0.26)
         }
-        drone(84,[40,47,56,59,66],bars:1.33,gain:0.053)
+        drone(Cut.endTitle,[40,47,56,59,66],bars:1.33,gain:0.053)
         for (i,n) in [52,59,64,68,78].enumerated() {
             let f = hz(n)
-            voice(84+0.043*Double(i),duration:2.66,level:0.086,pan:Double(i-2)*0.34) { t in
+            voice(Cut.endTitle+0.043*Double(i),duration:2.66,level:0.086,pan:Double(i-2)*0.34) { t in
                 let phase = tau*f*t
                 return (sin(phase)+0.35*sin(phase*2.017)*exp(-3*t))*env(t,0.006,0.89)
             }
         }
-        relay(89.43,0.4)
+        relay(Cut.end-0.57,0.4)
     }
 }
 
@@ -224,8 +227,8 @@ extension AudioSynth {
             let b = Double(i)/Double(Cut.sample(1))
             let position = fract(b)
             let duck = 1-0.49*exp(-8*position)
-            let a = max(ease(b,15,18.91)*ease(b,19.08,18.96),
-                        ease(b,50,53.91)*ease(b,54.08,53.96))
+            let a = max(ease(b,16,19.91)*ease(b,20.08,19.96),
+                        ease(b,66,69.91)*ease(b,70.08,69.96))
             if i >= delay {
                 let tail = music[i-delay]
                 music[i] += Stereo(tail.y,tail.x)*0.24
@@ -234,9 +237,9 @@ extension AudioSynth {
             let mixdown = filter*duck+transients[i]
             dc = 0.9987*dc+mixdown-last
             last = mixdown
-            let fade = ease(b,0,0.14)*ease(b,89.98,89.49)
+            let fade = ease(b,0,0.14)*ease(b,Cut.end-0.02,Cut.end-0.51)
             for ch in 0..<2 {
-                let out = 0.696*tanh(dc[ch]*1.47)*fade
+                let out = 0.75*tanh(dc[ch]*1.47)*fade
                 guard out.isFinite else { throw StudioError("音频采样值无效") }
                 samples[2*i+ch] = Float(out)
                 mean[ch] += out

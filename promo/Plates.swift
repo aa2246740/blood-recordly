@@ -16,11 +16,14 @@ struct Ink {
     private init(_ c: CGColor) { color = c }
     func dim(_ f: Double) -> Ink { Ink(color.copy(alpha: color.alpha * sat(f))!) }
 }
-let void = Ink(0x04060A), orange = Ink(0xFF6027), hot = Ink(0xFF964D)
+let void = Ink(0x04060A), orange = Ink(0xFF5A26), hot = Ink(0xFF964D)
 let ice = Ink(0x58C4FF), silver = Ink(0xDCE8FA), white = Ink(0xFFF1D9)
 let steel = Ink(0x87A2BE), flash = Ink(0xFF521B)
 let book = "BodoniSvtyTwoITCTT-Book", bold = "BodoniSvtyTwoITCTT-Bold"
 let mono = "Menlo-Bold", regular = "Menlo-Regular"
+let song = "STSongti-SC-Black"
+let ping = "PingFangSC-Semibold", pingMedium = "PingFangSC-Medium"
+let helvetica = "HelveticaNeue-Bold", helveticaMedium = "HelveticaNeue-Medium"
 enum Align { case left, center, right }
 typealias Point = CGPoint
 func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect {
@@ -44,7 +47,7 @@ final class Plates {
         c.setAllowsFontSmoothing(false)
         c.setShouldSubpixelQuantizeFonts(false)
         c.setShouldSubpixelPositionFonts(true)
-        for name in [book, bold, mono, regular] {
+        for name in [book, bold, mono, regular, song, ping, pingMedium, helvetica, helveticaMedium] {
             guard CTFontCopyPostScriptName(CTFontCreateWithName(name as CFString, 24, nil)) as String == name
             else { throw StudioError("缺少字体 \(name)") }
         }
@@ -123,6 +126,15 @@ final class Plates {
             NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
         ]
         let l = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        for run in CTLineGetGlyphRuns(l) as! [CTRun] {
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            let actual = attributes[kCTFontAttributeName] as! CTFont
+            let name = CTFontCopyPostScriptName(actual) as String
+            precondition(name == face, "字体替换 \(face) → \(name), \(text)")
+            var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+            precondition(!glyphs.contains(0), "字形缺失 \(face), \(text)")
+        }
         if typeCache.count > 1800 { typeCache.removeAll(keepingCapacity: true) }
         typeCache[key] = l
         return l
@@ -146,6 +158,7 @@ final class Plates {
     // Fit the visible contour, including optical overshoot, instead of the font's em square.
     func display(_ s: String, _ r: CGRect, _ color: Ink = orange, _ face: String = book, _ kern: Double = -6) {
         guard r.width > 1, r.height > 1 else { return }
+        precondition(s.unicodeScalars.allSatisfy { $0.value < 0x3000 }, "中文请用等比排版")
         let l = typeset(s, face, 300, kern)
         let b = CTLineGetBoundsWithOptions(l, .useGlyphPathBounds)
         scope {
@@ -165,11 +178,20 @@ final class Plates {
             c.draw(image, in: rect(0, 0, r.width, r.height))
         }
     }
-    func slate(_ title: String, _ trailing: String, _ accent: Ink = orange) {
-        circle(106, 91, 8, accent)
-        label(title, 136, 91, 23, silver, .left, 2)
-        label(trailing, 1820, 91, 22, steel, .right, 2)
-        line(100,136,1820,136,steel.dim(0.42))
-        line(100,136,202,136,accent,2)
+    // Fit the ink bounds without changing the aspect ratio of any glyph.
+    func copy(_ text: String, in box: CGRect, face: String, size: Double, ink: Ink,
+              align: Align = .left, tracking: Double = 0) {
+        let line = typeset(text, face, size, tracking)
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let scale = min(1, box.width/bounds.width, box.height/bounds.height)
+        let left = box.minX + (box.width-bounds.width*scale) * (align == .left ? 0 : align == .right ? 1 : 0.5)
+        scope {
+            c.setFillColor(ink.color)
+            c.translateBy(x: left, y: box.midY + bounds.height*scale/2)
+            c.scaleBy(x: scale, y: -scale)
+            c.textMatrix = .identity
+            c.textPosition = Point(x: -bounds.minX, y: -bounds.minY)
+            CTLineDraw(line, c)
+        }
     }
 }

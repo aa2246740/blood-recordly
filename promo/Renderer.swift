@@ -90,6 +90,7 @@ final class Player {
     private let handle: FileHandle
     private let process = Process()
     private var index = -1
+    private var lastFrame: CGImage?
     private let w, h: Int
     init(_ url: URL, comparison: Bool, frames: Int) throws {
         w = comparison ? width : 640
@@ -106,6 +107,7 @@ final class Player {
         try process.run()
     }
     func read(_ desired: Int) throws -> CGImage {
+        if desired == index, let lastFrame { return lastFrame }
         precondition(desired > index)
         let bytes = w * h * 4
         var data = Data()
@@ -123,6 +125,7 @@ final class Player {
                 bytesPerRow: w*4, space: rgb, bitmapInfo: CGBitmapInfo(rawValue: bitmap),
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { throw StudioError("无法读取画面") }
+        lastFrame = image
         return image
     }
     deinit {

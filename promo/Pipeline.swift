@@ -2,71 +2,80 @@ import Foundation
 import CoreGraphics
 
 extension Film {
-    // Data bunches up against the constriction on alternate eighth notes.
     func bottleneck(_ t: Double) {
-        p.slate("THE BOTTLENECK", "M1 MACBOOK AIR    /    1080P60")
-        let jam = fract(t*2)
-        let jolt = sin(t*112) * pow(jam,5)
-        let unlock = spring(t*0.94)
+        let cards = [
+            (tr("手动剪辑放大","Manual Zoom Edits"),
+             tr("逐帧打关键帧，费时费力","Setting keyframes by hand takes time")),
+            (tr("Electron 录屏掉帧","Electron Capture Lag"),
+             tr("Recordly 占用 18.8% CPU，掉了 75 帧","Recordly · 18.8% CPU · 75 dropped frames")),
+            (tr("导出干等 15 秒","15.33 s Export Wait"),
+             tr("Recordly 导出 24 秒跟镜视频用时 15.33 秒","Recordly · 24s demo with auto-zoom"))
+        ]
         p.scope {
-            p.c.setAlpha(ease(t,0,0.42))
-            p.c.translateBy(x: -43*(1-unlock)+jolt*6, y: 0)
-            p.label("RECORDLY    /    24 S AUTO-ZOOM",105,257,25,steel)
-            p.display("15.33 s",rect(92,320,715,286),orange,book,1)
-            p.display("WAIT",rect(100,650,529,192),silver,book,4)
-        }
-        let l = 939.0, r = 1814.0, y = 434.0
-        p.label("FFMPEG PIPE",l,229,27,hot)
-        p.label("7.96 GB RGBA COPY",r,229,27,silver,.right)
-        p.ruler(l,278,r-l,80,steel.dim(0.6))
-        let neck = 1482 + jolt*5
-        for i in -7...7 {
-            let offset = Double(i)*14
-            let bend = abs(offset)
-            let x = neck - 90 - bend*0.45
-            let color = i.isMultiple(of: 2) ? hot : orange
-            let phase = fract(hash(i+29)+t*1.5)
-            let far = neck+28+bend*0.29
-            p.line(x,y+offset,far,y+offset*0.13,color.dim(0.58),1.4)
-            p.line(far,y+offset*0.13,r,y+offset*0.13,steel.dim(0.35))
-            for j in 0..<13 {
-                let a = (Double(j)+phase)/13
-                let pos = mix(l,x,a)
-                let alpha = ease(t,0.23+a,0.57+a)*(0.24+0.76*a)
-                p.fill(rect(pos,y+offset-4,19+7*a,8),color.dim(alpha))
+            p.c.translateBy(x:0,y:31*(1-spring(t*0.93)))
+            if chinese {
+                p.copy("录个产品 Demo",in:rect(94,314,737,156),face:song,size:127,ink:silver)
+                p.copy("不该这么折腾",in:rect(94,507,737,185),face:song,size:145,ink:orange)
+            } else {
+                p.display("Product demos",rect(95,323,724,128),silver,book,1)
+                p.display("shouldn’t hurt.",rect(95,514,737,149),orange,book,1)
             }
-            p.circle(x,y+offset,2.4,color)
+            p.label("M1 MACBOOK AIR   /   1080P60",101,791,29,steel,.left,2)
         }
-        for i in 0..<5 {
-            let k = fract((Double(i)+floor(t*5)*0.22)/5)
-            p.fill(rect(neck+67+k*238,y-11,25,22),silver.dim(0.33+0.5*k))
+        for (i,card) in cards.enumerated() {
+            let step = t-Double(i)*0.48
+            let y = 149+Double(i)*269
+            let x = 928.0
+            p.scope {
+                p.c.setAlpha(ease(step,-0.12,0.35))
+                p.c.translateBy(x:34*(1-spring(step*1.4)), y:0)
+                p.gradient(rect(x,y,886,220),[steel.dim(0.1),steel.dim(0.016)],horizontal:true)
+                p.line(x,y,x+886,y,steel.dim(0.51))
+                p.line(x,y,x+77,y,orange,3)
+                p.copy(card.0,in:rect(x+32,y+23,825,68),face:sans,size:52,ink:white)
+                p.copy(card.1,in:rect(x+32,y+104,825,49),face:medium,size:36,ink:silver)
+                let left = x+33, baseline = y+185
+                p.line(left,baseline,left+814,baseline,steel.dim(0.6),2)
+                switch i {
+                case 0:
+                    for j in 0..<8 {
+                        let px = left+Double(j)*113+10
+                        p.scope {
+                            p.c.translateBy(x:px,y:baseline)
+                            p.c.rotate(by:.pi/4)
+                            p.fill(rect(-7,-7,14,14),Double(j) <= t ? hot : steel)
+                        }
+                    }
+                case 1:
+                    for j in 0..<74 {
+                        let missing = assets.gaps[1].contains(Int(max(0,step)*21)+j)
+                        let px = left+Double(j)*11
+                        if missing { p.cross(px+3,baseline,hot,5) }
+                        else { p.fill(rect(px,baseline-11,6,22),steel.dim(0.75)) }
+                    }
+                default:
+                    let progress = sat((step+0.25)/8)
+                    let px = left+814*(progress+0.007*sin(23*step))
+                    p.line(left,baseline,px,baseline,orange,8)
+                    p.line(px,baseline-13,px,baseline+13,white,3)
+                }
+            }
         }
-        p.fill(rect(neck-3,y-118,6,236),white)
-        p.line(l,610,r,610,steel.dim(0.5))
-        p.label("ELECTRON    /    LIVE CAPTURE",l,695,25,steel)
-        p.label("18.8% CPU",r,695,29,hot,.right)
-        for j in 0..<78 {
-            let x = l+Double(j)*11.25
-            let high = j < Int(78 * 0.188 * sat(spring((t-1.6)*0.81)))
-            p.fill(rect(x,746,8,90),high ? orange : steel.dim(0.19))
-        }
-        p.ruler(l,865,r-l,80,steel.dim(0.5))
-        let jamX = 100 + 1720*ease(t,0,9)
-        p.line(100,976,1820,976,steel.dim(0.38))
-        p.line(100,976,jamX,976,orange,2)
-        p.cross(jamX,976,hot,9)
-        optics.light.z = Float(max(0,t-7)*abs(jolt)*4)
     }
 
-    // Four die packages share a set of etched traces. A pulse goes all the
-    // way across the board without ever returning to the host.
     func silicon(_ t: Double) {
-        let labels = ["ScreenCaptureKit","NV12 IOSurface","Metal 2×2 Quad","Parallel x264 / VT"]
+        let labels = chinese ? ["Swift 录屏","统一内存零拷贝","Metal GPU 合成","多核 x264 / 硬件编码"]
+                             : ["Swift Capture","Unified Zero-Copy","Metal 2×2 GPU","Parallel x264 / VT"]
         let tags = ["SWIFT","NV12","2×2","x264"]
-        let cy = 606.0
+        let cy = 461.0
+        let headline = tr("告别 Electron · 纯原生直连 Apple Silicon","NO ELECTRON · PURE APPLE SILICON")
+        if chinese {
+            p.copy(headline,in:rect(85,76,1750,139),face:song,size:102,ink:silver,align:.center)
+        } else {
+            p.display(headline,rect(112,91,1696,115),silver,book,8)
+        }
         p.scope {
-            p.zoom(1.04-0.04*spring(t*0.8)+0.05*ease(t,4.43,4.9))
-            p.display("UNIFIED MEMORY",rect(338,142,1244,156),silver,book,4)
+            p.zoom(1.025-0.025*spring(t*0.8),x:960,y:cy)
             for k in 0..<4 {
                 let x = 282.0+Double(k)*452.0
                 let time = t-Double(k)*0.44
@@ -120,73 +129,26 @@ extension Film {
                         p.line(x-53,cy+47,x+53,cy+47,color,2)
                     }
                 }
-                p.label(labels[k],x,836,28,color.dim(ease(time,0,0.4)),.center,0)
+                p.copy(labels[k],in:rect(x-211,637,422,75),face:sans,size:37,
+                       ink:color.dim(ease(time,0,0.4)),align:.center)
             }
-            p.label("APPLE SILICON",960,975,21,steel,.center,5)
         }
         let head = 282+1356*ramp(t,0,1.32)
-        p.line(282,384,1638,384,steel.dim(0.3))
-        p.line(282,384,head,384,orange,2)
-        for i in 0..<4 { p.circle(282+452*Double(i),384,6,hot) }
-        p.circle(head,384,9,white)
-    }
-
-    func scanner(_ t: Double) {
-        let fold = ease(t,2.16,2.92)
-        let scale = mix(1.27,1.0,fold)
-        let x = mix(398,931,fold)
-        let y = mix(193,253,fold)
-        let phase = fract(t*0.365)
-        let scan = mix(90,989,phase)
-        optics.scan = SIMD4(Float(scan),Float(x-82),Float(x+893*scale),0.62)
-        let metal = [
-            "kernel void compose_nv12(",
-            "    texture2d<float, access::sample> srcY [[texture(0)]],",
-            "    texture2d<float, access::sample> srcUV [[texture(1)]],",
-            "    texture2d<float, access::write> outY [[texture(2)]],",
-            "    texture2d<float, access::write> outUV [[texture(3)]],",
-            "    // …",
-            "    uint2 quad [[thread_position_in_grid]]) {",
-            "    uint2 base = quad * 2;",
-            "    float2 center = float2(base) + 1.0f;",
-            "    // …",
-            "    outUV.write(srcUV.read(quad), quad);",
-            "}"
-        ]
-        let swift = ["encoder.setComputePipelineState(shader.pipeline)",
-                     "encoder.dispatchThreads(grid, threadsPerThreadgroup: group)",
-                     "encoder.endEncoding()"]
-        p.scope {
-            p.c.translateBy(x:x,y:y)
-            p.c.scaleBy(x:scale,y:scale)
-            p.label("Compose.metal",0,-55,23,ice)
-            p.line(0,-26,865,-26,steel.dim(0.4))
-            for (i, s) in metal.enumerated() {
-                let pos = Double(i)*37
-                let dist = abs(y+scale*pos-scan)
-                let active = dist < 29
-                let color = (i == 0 || i == 7 || i == 10) ? hot : silver
-                if active { p.fill(rect(-9,pos-17,880,34),orange.dim(0.20)) }
-                p.label(s,0,pos,24,color.dim(active ? 1 : (i==5 || i==9 ? 0.35 : 0.8)),.left,0,regular)
-            }
-            p.label("Compositor.swift",0,496,23,ice)
-            p.line(0,523,865,523,steel.dim(0.4))
-            for (i,s) in swift.enumerated() {
-                p.label(s,0,557+Double(i)*37,24,i==1 ? hot : silver,.left,0,regular)
-            }
+        p.line(282,271,1638,271,steel.dim(0.3))
+        p.line(282,271,head,271,orange,2)
+        for i in 0..<4 { p.circle(282+452*Double(i),271,6,hot) }
+        p.circle(head,271,9,white)
+        if t >= 1.9 && t < 4.6 {
+            optics.scan = SIMD4(Float(mix(303,617,ease(t,1.9,4.6))),56,1864,0.7)
         }
-        if t >= 2.91 {
-            p.scope {
-                p.c.setAlpha(ease(t,2.91,3.29))
-                p.c.translateBy(x: -50*(1-spring((t-2.91)*1.6)),y: 0)
-                p.label("METAL GPU COMPOSITOR",111,225,27,silver,.left,2)
-                p.display("2,586",rect(100,284,538,241),orange,book,3)
-                p.display("FPS",rect(676,412,143,85),hot,book,2)
-                p.line(108,585,816,585,steel.dim(0.42))
-                p.c.setAlpha(ease(t,3.5,4))
-                p.label("RUST SPRING CAMERA",111,666,27,silver,.left,2)
-                p.display("0.8 ms",rect(103,724,533,166),silver,book,3)
-            }
+        p.line(99,783,1821,783,steel.dim(0.45))
+        p.line(960,833,960,968,steel.dim(0.45))
+        let metrics = [tr("Metal 合成  2,586 帧/秒","METAL GPU  2,586 FPS"),
+                       tr("Rust 弹簧运镜  0.8 毫秒","RUST CAMERA  0.8 ms")]
+        for k in 0..<2 {
+            let alpha = ease(t,1.33+Double(k),1.86+Double(k))
+            p.copy(metrics[k],in:rect(85+Double(k)*902,838,846,123),face:sans,size:61,
+                   ink:(k == 0 ? hot : silver).dim(alpha),align:.center)
         }
     }
 }

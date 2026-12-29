@@ -2,27 +2,89 @@ import Foundation
 import CoreGraphics
 
 extension Film {
-    // 19 × 11 cells at 0.2 MB. The last retained cell is a half-cell.
-    func blocks(_ t: Double) {
-        p.slate("BALANCED COMPRESSION", "24 S AUTO-ZOOM    /    1080P60")
-        let morph = ease(t,1.42,3.74)
-        let lock = spring((t-2.41)*1.17)
-        let fresh = t >= 2.41
-        p.label(fresh ? "BALANCED   ·   FASTSTART" : "MULTI-CORE x264",108,279,28,steel)
+    func viewport(_ t: Double, _ i: Int, _ frame: CGImage) {
+        let progress = Double(i)/Double(Cut.demoFrames-1)
+        let grow = ease(t,0,1.74)
+        let w = 1392-80*(1-grow)
+        let h = w*9/16
+        let viewport = rect(960-w/2,533-h/2,w,h)
         p.scope {
-            p.zoom(fresh ? 0.84+0.16*lock : 1-0.1*morph,x:359,y:514)
-            p.display(fresh ? "24.1" : "41.8",rect(91,359,499,260),fresh ? orange : silver,book,4)
-            p.display("MB",rect(614,505,146,108),fresh ? hot : silver,book,4)
+            let gate = h*ease(t,-0.15,1.37)
+            p.c.clip(to:rect(0,533-gate/2,1920,gate))
+            p.image(frame,viewport)
         }
-        if fresh {
-            p.scope {
-                p.c.setAlpha(ease(t,2.4,3.12))
-                p.label("−42%   /   3.10 s",111,714,41,hot)
-                p.line(108,810,776,810,steel.dim(0.4))
-                p.label("Recordly",110,885,29,steel)
-                p.label("26.1 MB",771,885,29,silver,.right)
+        let trim = viewport.insetBy(dx:-8,dy:-8)
+        p.stroke(trim,steel.dim(0.65),1)
+        p.stroke(viewport,ice,1.4)
+        p.corners(trim,white,42,3)
+
+        let split = chinese ? 296.0 : 195.0
+        p.copy(tr("卖点 01","01"),in:rect(101,35,split-139,66),
+               face:chinese ? ping : mono,size:chinese ? 42 : 50,ink:orange)
+        p.line(split,37,split,98,steel.dim(0.66),2)
+        p.copy(tr("点哪放哪，自动平滑跟镜","CLICK-TO-ZOOM · SMOOTH AUTO-FOLLOW"),
+               in:rect(split+39,25,1378-split,83),face:sans,size:61,ink:silver)
+
+        let pill = CGPath(roundedRect:rect(1461,31,357,74),cornerWidth:37,cornerHeight:37,transform:nil)
+        p.c.addPath(pill)
+        p.c.setFillColor(orange.dim(0.12).color)
+        p.c.setStrokeColor(orange.dim(0.77).color)
+        p.c.setLineWidth(1.7)
+        p.c.drawPath(using:.fillStroke)
+        p.copy(tr("实时缩放","LIVE ZOOM"),in:rect(1480,42,161,52),face:sans,size:28,ink:hot,align:.center)
+        p.label(String(format:"%.2f×",assets.motion[i].scale),1722,68,39,white,.center,0)
+        for sign in [-1.0,1.0] {
+            let x = 960+sign*799
+            for k in 0...60 {
+                let y = 166+Double(k)*12.2
+                let length = k.isMultiple(of:5) ? 24.0 : 10
+                let color = Double(k)/60 <= progress ? ice : steel.dim(0.41)
+                p.line(x,y,x+sign*length,y,color,1.5)
+            }
+            let y = 166+732*progress
+            p.line(x-13,y,x+13,y,white,3)
+            for click in Cut.clicks {
+                let py = 166+732*Double(click)/Double(Cut.demoFrames-1)
+                p.circle(x,py,6,i >= click ? hot : steel)
+                if i >= click && i < click+27 {
+                    let f = Double(i-click)/27
+                    p.circle(x,py,7+41*f,hot.dim(1-f),3)
+                }
             }
         }
+        let copy = [
+            tr("点击之前，镜头就已自动推近","Auto-zoom starts before you click"),
+            tr("移动指针，镜头平滑跟随","Move the cursor — the camera follows"),
+            tr("操作结束自动拉回全景，无需手动剪辑","It zooms back out — no manual edits")
+        ]
+        let stage = i < Cut.clicks[0] ? 0 : i < Cut.clicks[1] ? 1 : 2
+        let since = Double(i-[0,Cut.clicks[0],Cut.clicks[1]][stage])/30
+        let offset = stage == 0 ? 0 : 12*(1-spring(since*1.7))
+        p.copy(copy[stage],in:rect(112,950+offset,1696,99),face:sans,size:60,ink:white,align:.center)
+        optics.light.y = 0.26
+        optics.scan.w = 0.24
+    }
+
+    // 19 × 11 cells at 0.2 MB. The last retained cell is a half-cell.
+    func blocks(_ t: Double) {
+        heading(4,tr("轻巧高清","COMPACT & WEB-READY"),tr("24 秒自动跟镜 · 1080P60","24s AUTO-ZOOM · 1080P60"))
+        let morph = ease(t,1.6,3.79)
+        let lock = spring((t-2.68)*1.17)
+        let fresh = t >= 2.68
+        let mode = fresh ? tr("均衡压缩","BALANCED") : tr("极速导出","FAST EXPORT")
+        p.copy("metal-rec  ·  "+mode,in:rect(103,222,716,74),face:medium,size:41,ink:silver)
+        p.scope {
+            p.zoom(fresh ? 0.84+0.16*lock : 1-0.10*morph,x:359,y:488)
+            p.display(fresh ? "24.1" : "41.8",rect(93,337,498,227),fresh ? orange : silver,book,4)
+            p.display("MB",rect(618,464,146,94),fresh ? hot : silver,book,4)
+        }
+        let detail = ease(t,2.67,3.08)
+        p.copy(tr("体积直降 42%","42% SMALLER"),in:rect(102,598,688,103),face:sans,size:73,ink:hot.dim(detail))
+        p.copy(tr("3.10 秒导出 · 支持网页快速起播","3.10 s EXPORT · WEB FASTSTART"),
+               in:rect(105,716,692,70),face:medium,size:42,ink:silver.dim(detail))
+        p.line(106,839,776,839,steel.dim(0.42))
+        p.copy("Recordly",in:rect(105,878,340,67),face:sans,size:39,ink:steel)
+        p.label("26.1 MB",771,911,40,silver,.right)
         let matrix = rect(879,288,910,526)
         p.stroke(matrix.insetBy(dx:-13,dy:-13),steel.dim(0.6))
         p.corners(matrix.insetBy(dx:-13,dy:-13),hot)
@@ -50,21 +112,26 @@ extension Film {
     }
 
     func clarity(_ t: Double) {
-        p.slate("TEXT CLARITY    /    LUMA RMSE", "STATIC CODE    /    LOWER IS BETTER")
-        p.label("METAL-REC    /    BALANCED",101,273,28,silver)
-        p.display("0.406",rect(87,348,703,251),orange,book,4)
-        p.line(104,685,789,685,steel.dim(0.5))
+        heading(5,tr("代码清晰不糊","RAZOR-SHARP TEXT"),tr("静态代码 · 1080P60","STATIC CODE · 1080P60"))
+        p.copy(tr("文字像原屏一样锐利","CODE & UI STAY CRISP"),in:rect(104,219,742,93),
+               face:sans,size:70,ink:white)
+        p.copy(tr("metal-rec  ·  均衡压缩","metal-rec  ·  Balanced"),in:rect(106,349,641,60),
+               face:medium,size:36,ink:steel)
+        p.display("0.406",rect(97,439,623,192),orange,book,4)
+        p.copy(tr("亮度误差越低，文字越清晰","Brightness error (RMSE) · Lower is better"),
+               in:rect(105,661,707,61),face:sans,size:41,ink:hot)
+        p.line(104,768,789,768,steel.dim(0.5))
         for i in 0..<2 {
-            let y = 769+Double(i)*116
-            p.label(i == 0 ? "Recordly" : "Legacy",104,y,33,steel)
+            let y = 843+Double(i)*99
+            p.copy(i == 0 ? "Recordly" : tr("旧版","Legacy"),in:rect(104,y-36,365,72),face:sans,size:38,ink:steel)
             p.label(i == 0 ? "0.655" : "1.910",790,y,40,silver,.right)
         }
         let frame = rect(935,238,873,664)
         p.image(assets.codeCrop,frame)
         p.stroke(frame,ice.dim(0.61),1.5)
         p.corners(frame,silver,21,2)
-        let x = 1170+259*ease(t,0.5,3.9)
-        let y = 460+167*ease(t,1.0,4.5)
+        let x = 1190+197*ease(t,0.4,7.1)
+        let y = 490+133*ease(t,1.0,7.5)
         let radius = 174+21*spring(t*1.25)
         p.scope {
             p.c.addEllipse(in:rect(x-radius,y-radius,2*radius,2*radius))
@@ -81,57 +148,8 @@ extension Film {
             let dx = cos(theta), dy = sin(theta)
             p.line(x+(radius+15)*dx,y+(radius+15)*dy,x+outer*dx,y+outer*dy,hot.dim(0.89),1.5)
         }
-        p.label("2× CODE CROP    /    MULTI-CORE x264",1372,967,22,steel,.center,1)
-        optics.light.y = 0.73
-    }
-
-    func viewport(_ i: Int, _ frame: CGImage) {
-        let t = Double(i)/60
-        let duration = Double(Cut.frame(Cut.finale)-Cut.frame(Cut.demo))/60
-        let progress = t/duration
-        let grow = spring(t*1.72)
-        let width = 1536+32*grow
-        let height = width*9/16
-        let viewport = rect(960-width/2,540-height/2,width,height)
-        let opening = ease(t,-0.04,0.29)
-        let closing = ease(t,duration-0.17,duration)
-        p.scope {
-            let gate = height*(opening-closing)
-            p.c.clip(to:rect(0,540-gate/2,1920,gate))
-            p.image(frame,viewport)
-        }
-        let trim = viewport.insetBy(dx:-8,dy:-8)
-        p.stroke(trim,steel.dim(0.65),1)
-        p.stroke(viewport,ice,1.4)
-        p.corners(trim,white,42,3)
-        p.label("ANTICIPATION ZOOM 1.75×",171,51,25,silver)
-        p.label("25% SAFE-ZONE FOLLOW",1748,51,25,silver,.right)
-        p.circle(874,51,7,orange)
-        p.label(String(format:"%.2f×",assets.motion[i].scale),907,51,30,hot)
-        for sign in [-1.0,1.0] {
-            let x = 960+sign*845
-            for k in 0...60 {
-                let y = 130+Double(k)*13.65
-                let w = k.isMultiple(of:5) ? 18.0 : 7.0
-                let color = Double(k)/60 <= progress ? ice : steel.dim(0.37)
-                p.line(x,y,x+sign*w,y,color,1.5)
-            }
-        }
-        let x = 560.0, w = 800.0
-        p.label("SPRING CAMERA",171,1032,24,hot)
-        p.label("BT.709   /   60 FPS",1748,1032,24,silver,.right)
-        p.line(x,1032,x+w,1032,steel.dim(0.48),2)
-        p.line(x,1032,x+progress*w,1032,orange,3)
-        for click in Cut.clicks {
-            let pos = x+w*Double(click)/60/duration
-            p.circle(pos,1032,6,i >= click ? hot : steel)
-            if i >= click && i < click+20 {
-                let fade = Double(i-click)/20
-                p.circle(pos,1032,7+22*fade,hot.dim(1-fade),2)
-            }
-        }
-        p.line(x+progress*w,1020,x+progress*w,1044,white,3)
-        optics.light.y = 0.23
-        optics.scan.w = 0.25
+        p.copy(tr("2× 实拍代码放大 · 多核 x264","2× REAL CODE CROP · MULTI-CORE x264"),
+               in:rect(933,935,879,67),face:medium,size:33,ink:silver,align:.center)
+        optics.light.y = 0.68
     }
 }
