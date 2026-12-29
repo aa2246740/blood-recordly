@@ -206,8 +206,10 @@ private let screenWidth = 1280
 private let screenHeight = 720
 private let webcamWidth = 480
 private let webcamHeight = 360
-private let fps = 30
-private let totalFrames = 240 // 8.0 秒
+private var fps = 30
+private var totalFrames = 240 // 8.0 秒
+private var outputWidth = 1280
+private var outputHeight = 720
 
 // 关键交互控件中心（左上角坐标系，像素）
 private let toggleSwitchRect = CGRect(x: 256, y: 479, width: 46, height: 24)
@@ -218,8 +220,8 @@ private let buildBtnRect = CGRect(x: 990, y: 107, width: 164, height: 28)
 private let buildClickNormX = Double(buildBtnRect.midX) / Double(screenWidth)        // 0.8375
 private let buildClickNormY = Double(buildBtnRect.midY) / Double(screenHeight)       // 0.1681
 
-private let click1Frame = 42   // 1400 ms：点击「自动运镜」开关
-private let click2Frame = 108  // 3600 ms：点击「▶ 运行构建」按钮
+private var click1Frame = 42   // 1400 ms：点击「自动运镜」开关
+private var click2Frame = 108  // 3600 ms：点击「▶ 运行构建」按钮
 
 private func generateTrace() -> [TracePoint] {
     let waypoints: [Waypoint] = [
@@ -469,8 +471,8 @@ private func renderScreenFrame(
     let footCard = CGRect(x: 112, y: 544, width: 204, height: 82)
     fillRoundedRect(ctx, footCard, radius: 10, color: hexColor(0x0F1524))
     strokeRoundedRect(ctx, footCard, radius: 10, color: hexColor(0xFFFFFF, 0.06))
-    drawText(ctx, "导出预设 · 1280×720", x: 124, centerY: 566, font: fonts.medium(size: 11.5), color: hexColor(0xE2E8F0))
-    drawText(ctx, "帧率：30 fps · sRGB", x: 124, centerY: 588, font: fonts.ui(size: 11), color: hexColor(0x94A3B8))
+    drawText(ctx, "导出预设 · \(outputWidth)×\(outputHeight)", x: 124, centerY: 566, font: fonts.medium(size: 11.5), color: hexColor(0xE2E8F0))
+    drawText(ctx, "帧率：\(fps) fps · sRGB", x: 124, centerY: 588, font: fonts.ui(size: 11), color: hexColor(0x94A3B8))
     drawText(ctx, "画中画：已关联模拟机位", x: 124, centerY: 608, font: fonts.ui(size: 11), color: hexColor(0x38BDF8))
 
     // 主工作区顶部工具栏（含点击目标 #2：运行构建按钮）
@@ -539,7 +541,7 @@ private func renderScreenFrame(
     let codeLines: [(String, [(String, CGColor)])] = [
         (" 1", [("{", hexColor(0x94A3B8))]),
         (" 2", [("  \"工程\": ", hexColor(0x7DD3FC)), ("\"双镜示例工程（模拟素材）\"", hexColor(0xFDE68A)), (",", hexColor(0x94A3B8))]),
-        (" 3", [("  \"画面\": ", hexColor(0x7DD3FC)), ("\"1280×720 @ 30fps\"", hexColor(0xFDE68A)), (",", hexColor(0x94A3B8))]),
+        (" 3", [("  \"画面\": ", hexColor(0x7DD3FC)), ("\"\(outputWidth)×\(outputHeight) @ \(fps)fps\"", hexColor(0xFDE68A)), (",", hexColor(0x94A3B8))]),
         (" 4", [("  \"autoZoom\": ", hexColor(0x7DD3FC)), (autoValText, autoValColor), (",", hexColor(0x94A3B8))]),
         (" 5", [("  \"zoom\": ", hexColor(0x7DD3FC)), ("185", hexColor(0xC084FC)), (",  // 点击与手动聚焦倍率", hexColor(0x64748B))]),
         (" 6", [("  \"smoothing\": ", hexColor(0x7DD3FC)), ("65", hexColor(0xC084FC)), (", // 指针平滑强度", hexColor(0x64748B))]),
@@ -699,7 +701,7 @@ private func renderScreenFrame(
     if t >= 3.72 {
         drawText(
             ctx,
-            "[1/4] 读取示例工程与轨迹数据（1280×720 · 30 fps）",
+            "[1/4] 读取示例工程与轨迹数据（\(outputWidth)×\(outputHeight) · \(fps) fps）",
             x: 350,
             centerY: 530,
             font: fonts.ui(size: 12),
@@ -1145,9 +1147,10 @@ private func writeTraceCSV(_ trace: [TracePoint], to url: URL) throws {
 
 // MARK: - 命令行入口
 
-private func parseArgs() -> (outDir: String, previewDir: String?) {
+private func parseArgs() -> (outDir: String, previewDir: String?, preset: String) {
     var outDir = "examples/demo"
     var previewDir: String? = nil
+    var preset = "720p30"
     var idx = 1
     let args = CommandLine.arguments
     while idx < args.count {
@@ -1166,15 +1169,32 @@ private func parseArgs() -> (outDir: String, previewDir: String?) {
             } else {
                 idx += 1
             }
+        case "--preset":
+            if idx + 1 < args.count {
+                preset = args[idx + 1]
+                idx += 2
+            } else {
+                idx += 1
+            }
         default:
             idx += 1
         }
     }
-    return (outDir, previewDir)
+    return (outDir, previewDir, preset)
 }
 
 do {
     let opts = parseArgs()
+    let is1080p60 = opts.preset == "1080p60"
+    if is1080p60 {
+        fps = 60
+        totalFrames = 480
+        outputWidth = 1920
+        outputHeight = 1080
+        click1Frame = 84
+        click2Frame = 216
+    }
+
     let fm = FileManager.default
     let outURL = URL(fileURLWithPath: opts.outDir, isDirectory: true)
     try fm.createDirectory(at: outURL, withIntermediateDirectories: true)
@@ -1198,32 +1218,41 @@ do {
     try writeVideo(
         to: screenURL,
         fileType: .mp4,
-        width: screenWidth,
-        height: screenHeight,
-        bitRate: 4_500_000,
-        previewFrameIndex: 174, // 5.80 秒：构建完成、自动运镜已开、校验日志可见
+        width: outputWidth,
+        height: outputHeight,
+        bitRate: is1080p60 ? 24_000_000 : 4_500_000,
+        previewFrameIndex: is1080p60 ? 348 : 174,
         previewURL: previewScreenURL
     ) { ctx, frame in
+        if is1080p60 {
+            ctx.scaleBy(x: 1.5, y: 1.5)
+        }
         renderScreenFrame(ctx, frame: frame, trace: trace[frame], fonts: fonts)
     }
 
-    let webcamURL = outURL.appendingPathComponent("webcam.mov")
-    try writeVideo(
-        to: webcamURL,
-        fileType: .mov,
-        width: webcamWidth,
-        height: webcamHeight,
-        bitRate: 1_500_000,
-        previewFrameIndex: 48, // 1.60 秒：自然讲解表情
-        previewURL: previewWebcamURL
-    ) { ctx, frame in
-        renderWebcamFrame(ctx, frame: frame, fonts: fonts)
-    }
+    if !is1080p60 {
+        let webcamURL = outURL.appendingPathComponent("webcam.mov")
+        try writeVideo(
+            to: webcamURL,
+            fileType: .mov,
+            width: webcamWidth,
+            height: webcamHeight,
+            bitRate: 1_500_000,
+            previewFrameIndex: 48, // 1.60 秒：自然讲解表情
+            previewURL: previewWebcamURL
+        ) { ctx, frame in
+            renderWebcamFrame(ctx, frame: frame, fonts: fonts)
+        }
 
-    print("[素材] 已离线生成演示素材：")
-    print("       - \(screenURL.path) (\(screenWidth)x\(screenHeight) @ \(fps)fps, \(totalFrames) 帧)")
-    print("       - \(webcamURL.path) (\(webcamWidth)x\(webcamHeight) @ \(fps)fps, \(totalFrames) 帧)")
-    print("       - \(traceURL.path) (\(trace.count) 行轨迹，2 次点击事件)")
+        print("[素材] 已离线生成演示素材：")
+        print("       - \(screenURL.path) (\(outputWidth)x\(outputHeight) @ \(fps)fps, \(totalFrames) 帧)")
+        print("       - \(webcamURL.path) (\(webcamWidth)x\(webcamHeight) @ \(fps)fps, \(totalFrames) 帧)")
+        print("       - \(traceURL.path) (\(trace.count) 行轨迹，2 次点击事件)")
+    } else {
+        print("[素材] 已离线生成 1080p60 基准素材：")
+        print("       - \(screenURL.path) (\(outputWidth)x\(outputHeight) @ \(fps)fps, \(totalFrames) 帧)")
+        print("       - \(traceURL.path) (\(trace.count) 行轨迹，2 次点击事件)")
+    }
 } catch {
     fputs("[错误] 生成离线演示素材失败：\(error.localizedDescription)\n", stderr)
     exit(1)
