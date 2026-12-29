@@ -164,7 +164,7 @@ fn reference_render_frame(
     true
 }
 
-/// Literal naive `O(clicks * reserved)` reference implementation of `.build/zoom.txt`.
+/// Literal naive `O(clicks * reserved)` reference implementation of `docs/engine.md`.
 fn reference_suggest_zooms(
     clicks: &[(u32, u32, u32)],
     reserved: &[(u32, u32)],

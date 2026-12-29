@@ -108,7 +108,7 @@ def _reserved(duration: int, target: int = 60) -> List[int]:
 
 
 def _reference(clicks: Sequence[int], reserved: Sequence[int], duration: int) -> List[int]:
-    """按 .build/zoom.txt 的朴素定义生成期望区间，仅用于计时外核对。"""
+    """按 docs/engine.md 的朴素定义生成期望区间，仅用于计时外核对。"""
     n = len(clicks) // 3
     clusters: List[Tuple[int, int, int, int]] = []
     for i in range(n):
