@@ -86,7 +86,10 @@ class Clip:
         return (a, b) if a < b else None
 
     def interval_to_source(self, a, b):
-        """成片区间 -> 原始整数毫秒，向内取整，保证不碰到相邻保留区间。"""
+        """成片区间 -> 原始整数毫秒，向内取整，保证不碰到相邻保留区间。
+
+        窗口不足 1 毫秒时返回 None，由调用方决定是否扩成 1 毫秒。
+        """
         s = _ceil(self.start_ms + a * self.speed)
         e = min(_floor(self.start_ms + b * self.speed), _floor(self.end_ms))
         return (s, e) if s < e else None
@@ -234,7 +237,8 @@ def project_clicks(clip, clicks):
     for t, x, y in clicks:
         te = clip.to_edited(Fraction(t))
         if te is not None:
-            out.append((te, round(x * NORM), round(y * NORM)))
+            # 半值向上（离 0 方向），不用 Python round 的银行家舍入，避免 0.0000005 被舍成 0。
+            out.append((te, int(x * NORM + Fraction(1, 2)), int(y * NORM + Fraction(1, 2))))
     return out
 
 
@@ -332,6 +336,23 @@ def _seconds(ms):
     return round(ms / 1000, 3)
 
 
+def _one_ms(clip, manual_spans):
+    """向内取整被压没时，贴着成片起点找与手动聚焦不重叠的 1 毫秒。"""
+    lo = _ceil(clip.start_ms)
+    hi = _floor(clip.end_ms)
+    if hi - lo < 1:
+        return None
+    blocked = sorted((max(lo, _ceil(a)), min(hi, _floor(b))) for a, b in manual_spans if _ceil(a) < hi and _floor(b) > lo)
+    cursor = lo
+    for a, b in blocked:
+        if a - cursor >= 1:
+            return (cursor, cursor + 1)
+        cursor = max(cursor, b)
+    if hi - cursor >= 1:
+        return (cursor, cursor + 1)
+    return None
+
+
 def plan(src, dst, engine, trace=None, force=False):
     """执行规划，返回 (新增条数, 保留条数, 因取整丢弃条数)。"""
     src = os.path.abspath(src)
@@ -364,7 +385,7 @@ def plan(src, dst, engine, trace=None, force=False):
 
     added, dropped = [], 0
     for s, e, x, y in regions:
-        span = clip.interval_to_source(s, e)
+        span = clip.interval_to_source(s, e) or _one_ms(clip, manual_spans)
         if span is None:
             dropped += 1
             continue
