@@ -1,66 +1,25 @@
 import ScreenCaptureKit
 import SwiftUI
 
-enum SourceMode: String, CaseIterable {
-    case screen = "整个屏幕"
-    case window = "单个窗口"
-    case region = "自选区域"
-
-    var symbol: String {
-        switch self {
-        case .screen: return "display"
-        case .window: return "macwindow"
-        case .region: return "rectangle.dashed"
-        }
-    }
-}
-
 struct CaptureStudioView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var catalog: CaptureCatalog
-    @ViewState var mode: SourceMode = .screen
-    @ViewState private var displayID: CGDirectDisplayID?
-    @ViewState private var windowID: CGWindowID?
-    @ViewState private var region: CGRect?
-    @ViewState private var systemAudio = true
-    @ViewState private var microphone = false
-    @ViewState private var device: String?
-    @ViewState private var fps = 60
-    @ViewState private var countdown = 3
+    var initialMode: SourceMode?
     @ViewState private var recent = false
     @ViewState private var sourceList = false
 
-    private var display: CaptureCatalog.DisplayOption? {
-        catalog.displays.first { $0.id == displayID } ?? catalog.displays.first
-    }
-    private var window: CaptureCatalog.WindowOption? {
-        catalog.windows.first { $0.id == windowID } ?? catalog.windows.first
-    }
-
-    private var target: CaptureTarget? {
-        switch mode {
-        case .screen: return display.map(CaptureTarget.display)
-        case .window: return window.map(CaptureTarget.window)
-        case .region:
-            guard let display, let region else { return nil }
-            return .region(display, region)
-        }
-    }
-
-    private var sourceName: String {
-        switch mode {
-        case .screen: return display?.name.components(separatedBy: "（").first ?? mode.rawValue
-        case .window: return window?.appName ?? mode.rawValue
-        case .region: return region.map { "\(Int($0.width)) × \(Int($0.height))" } ?? mode.rawValue
-        }
-    }
+    private var mode: SourceMode { model.capture.mode }
+    private var display: CaptureCatalog.DisplayOption? { model.selectedDisplay }
+    private var window: CaptureCatalog.WindowOption? { model.selectedWindow }
+    private var target: CaptureTarget? { model.captureTarget }
+    private var sourceName: String { model.captureSourceName }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             VStack(spacing: 20) {
                 Text("选择录制内容").font(.system(size: 25, weight: .semibold))
-                Segments(value: $mode, choices: SourceMode.allCases.map { ($0, $0.rawValue, $0.symbol) }, height: 36)
+                Segments(value: $model.capture.mode, choices: SourceMode.allCases.map { ($0, $0.rawValue, $0.symbol) }, height: 36)
                     .frame(width: 400)
             }
             .padding(.top, 14)
@@ -70,7 +29,7 @@ struct CaptureStudioView: View {
             }
             .padding(.vertical, 22).padding(.horizontal, 50)
             if mode == .region, display != nil {
-                Button(region == nil ? "在屏幕上框选区域" : "重新框选", action: pickRegion)
+                Button(model.capture.region == nil ? "在屏幕上框选区域" : "重新框选", action: pickRegion)
                     .buttonStyle(StudioButton()).padding(.bottom, 14)
             }
             hud
@@ -81,11 +40,12 @@ struct CaptureStudioView: View {
                            startRadius: 0, endRadius: 630).allowsHitTesting(false)
         }
         .task {
+            if let initialMode { model.capture.mode = initialMode }
             if !catalog.loadedOnce && !model.recorder.isActive { await catalog.reload() }
         }
         .onDisappear { catalog.loadedOnce = false }
-        .onChange(of: display?.id) { _, _ in region = nil }
-        .onChange(of: mode) { _, _ in region = nil }
+        .onChange(of: display?.id) { _, _ in model.capture.region = nil }
+        .onChange(of: mode) { _, _ in model.capture.region = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !model.recorder.isActive && catalog.loadedOnce && !catalog.loading {
                 Task { await catalog.reload() }
@@ -97,6 +57,11 @@ struct CaptureStudioView: View {
         HStack(spacing: 12) {
             Brand()
             Spacer()
+            Button { model.showFloatingLaunchBar() } label: {
+                Label("悬浮录制条", systemImage: "menubar.dock.rectangle")
+            }
+            .buttonStyle(StudioButton(plain: true))
+            .help("收起大窗口，使用桌面底部悬浮录制条")
             SymbolButton(icon: "arrow.clockwise", title: "刷新来源") { Task { await catalog.reload() } }
             Button { recent.toggle() } label: { Label("最近工程", systemImage: "clock.arrow.circlepath") }
                 .buttonStyle(StudioButton(plain: true))
@@ -145,7 +110,7 @@ struct CaptureStudioView: View {
                 SourceCard(title: item.label, size: item.frame.size, icon: CaptureCatalog.icon(for: item.pid),
                            symbol: mode.symbol, selected: item.id == window?.id, large: large,
                            filter: { SCContentFilter(desktopIndependentWindow: item.window) }) {
-                    windowID = item.id
+                    model.capture.windowID = item.id
                 }.id("window-\(item.id)")
             }
         } else {
@@ -154,7 +119,7 @@ struct CaptureStudioView: View {
                            size: item.frame.size, icon: nil, symbol: mode.symbol,
                            selected: item.id == display?.id, large: large, filter: {
                     SCContentFilter(display: item.display, excludingApplications: catalog.excluded, exceptingWindows: [])
-                }) { displayID = item.id }
+                }) { model.capture.displayID = item.id }
                 .id("display-\(item.id)")
             }
         }
@@ -173,7 +138,7 @@ struct CaptureStudioView: View {
             .popover(isPresented: $sourceList, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(SourceMode.allCases, id: \.self) { option in
-                        Button { mode = option; sourceList = false } label: {
+                        Button { model.capture.mode = option; sourceList = false } label: {
                             Label(option.rawValue, systemImage: option.symbol).frame(width: 116, alignment: .leading)
                         }.buttonStyle(StudioButton(plain: true))
                     }
@@ -181,26 +146,26 @@ struct CaptureStudioView: View {
             }
             Theme.separator.frame(height: 25)
             HStack(spacing: 0) {
-                audioButton("麦克风", enabled: $microphone, on: "mic.fill", off: "mic.slash")
+                audioButton("麦克风", enabled: $model.capture.microphone, on: "mic.fill", off: "mic.slash")
                 Menu {
-                    Button("系统默认") { device = nil; microphone = true }
+                    Button("系统默认") { model.capture.micDeviceID = nil; model.capture.microphone = true }
                     ForEach(catalog.microphones) { input in
                         Button {
-                            device = input.id
-                            microphone = true
+                            model.capture.micDeviceID = input.id
+                            model.capture.microphone = true
                         } label: {
-                            if input.id == device { Label(input.name, systemImage: "checkmark") }
+                            if input.id == model.capture.micDeviceID { Label(input.name, systemImage: "checkmark") }
                             else { Text(input.name) }
                         }
                     }
                 } label: { Image(systemName: "chevron.down").font(.system(size: 10)) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("选择麦克风")
             }
-            audioButton("系统声音", enabled: $systemAudio, on: "speaker.wave.2.fill", off: "speaker.slash")
+            audioButton("系统声音", enabled: $model.capture.systemAudio, on: "speaker.wave.2.fill", off: "speaker.slash")
             Theme.separator.frame(height: 25)
-            menu(title: countdown == 0 ? "无" : "\(countdown) 秒", icon: "timer", selection: $countdown,
+            menu(title: model.capture.countdown == 0 ? "无" : "\(model.capture.countdown) 秒", icon: "timer", selection: $model.capture.countdown,
                  options: [(0, "无倒计时"), (3, "3 秒"), (5, "5 秒")])
-            menu(title: "\(fps) fps", icon: "film", selection: $fps, options: [(60, "60 fps"), (30, "30 fps")])
+            menu(title: "\(model.capture.fps) fps", icon: "film", selection: $model.capture.fps, options: [(60, "60 fps"), (30, "30 fps")])
             Theme.separator.frame(height: 25)
             Button(action: model.chooseVideo) { Label("导入视频", systemImage: "square.and.arrow.down") }
                 .buttonStyle(StudioButton(plain: true))
@@ -249,21 +214,11 @@ struct CaptureStudioView: View {
     }
 
     private func pickRegion() {
-        guard let display else { return }
-        let main = NSApp.keyWindow
-        main?.orderOut(nil)
-        RegionPicker.pick(on: display.id) { rect in
-            main?.makeKeyAndOrderFront(nil)
-            if let rect { region = rect }
-        }
+        model.pickRegion(returnToFloatingBar: false)
     }
 
     private func start() {
-        guard let target else { return }
-        let request = RecordingRequest(target: target, systemAudio: systemAudio, microphone: microphone,
-                                       microphoneID: microphone ? device : nil, fps: fps,
-                                       outputFolder: AppFiles.recordingsFolder)
-        model.record(request, countdown: countdown)
+        model.startCurrentCapture(fromFloatingBar: false)
     }
 }
 

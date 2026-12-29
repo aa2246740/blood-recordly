@@ -77,7 +77,7 @@ enum StudioShots {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.setFrame(bounds, display: false)
-        window.contentView = NSHostingView(rootView: CaptureStudioView(model: model, catalog: model.catalog, mode: .window)
+        window.contentView = NSHostingView(rootView: CaptureStudioView(model: model, catalog: model.catalog, initialMode: .window)
             .foregroundStyle(Theme.text).preferredColorScheme(.dark).ignoresSafeArea())
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -214,6 +214,39 @@ enum StudioShots {
 
     static func exerciseRecording(window: NSWindow, model: AppModel) async throws {
         let recorder = AppModel()
+        recorder.catalog.loadedOnce = true
+        recorder.catalog.windows = model.catalog.windows
+        recorder.capture.mode = .window
+        recorder.showFloatingLaunchBar()
+        try await Task.sleep(for: .milliseconds(350))
+        let launchBar = NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "launch" }
+        let launchFrame = launchBar?.frame ?? .zero
+        let launchUnder = NSWindow.windowNumber(at: CGPoint(x: launchFrame.midX, y: launchFrame.minY - 1), belowWindowWithWindowNumber: 0)
+        let launchCorner = NSWindow.windowNumber(at: CGPoint(x: launchFrame.minX + 1, y: launchFrame.minY + 1), belowWindowWithWindowNumber: 0)
+        print("录制前浮条窗口", launchFrame, "下方 1 点拦截", launchBar?.windowNumber == launchUnder,
+              "透明圆角拦截", launchBar?.windowNumber == launchCorner)
+        guard let launchBar, launchFrame.height > 40, launchFrame.height <= 60,
+              launchBar.windowNumber != launchUnder, launchBar.windowNumber != launchCorner else {
+            throw StudioError(message: "录制前桌面悬浮条尺寸或点击穿透检查未通过")
+        }
+        if let src = try? await windowSource(launchBar) {
+            let cfg = SCStreamConfiguration()
+            cfg.width = Int(launchFrame.width * 2)
+            cfg.height = Int(launchFrame.height * 2)
+            cfg.ignoreShadowsSingleWindow = true
+            cfg.showsCursor = false
+            if let img = try? await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: src), configuration: cfg
+            ), let dest = CGImageDestinationCreateWithURL(
+                folder.appendingPathComponent("05_floating_launch_bar.png") as CFURL, "public.png" as CFString, 1, nil
+            ) {
+                CGImageDestinationAddImage(dest, img, nil)
+                CGImageDestinationFinalize(dest)
+                print("05_floating_launch_bar", img.width, img.height)
+            }
+        }
+        recorder.hideFloatingLaunchBar()
+
         let target = CaptureTarget.window(model.catalog.windows[0])
         let dir = folder.deletingLastPathComponent().appendingPathComponent("test-recordings")
         let request = RecordingRequest(target: target, systemAudio: false, microphone: false,

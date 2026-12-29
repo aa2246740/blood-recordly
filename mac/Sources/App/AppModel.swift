@@ -7,6 +7,32 @@ import UniformTypeIdentifiers
 enum AppScreen { case record, editor }
 enum InspectorTab { case appearance, motion, captions }
 
+enum SourceMode: String, CaseIterable {
+    case screen = "整个屏幕"
+    case window = "单个窗口"
+    case region = "自选区域"
+
+    var symbol: String {
+        switch self {
+        case .screen: return "display"
+        case .window: return "macwindow"
+        case .region: return "rectangle.dashed"
+        }
+    }
+}
+
+struct CaptureConfig: Equatable {
+    var mode: SourceMode = .screen
+    var displayID: CGDirectDisplayID?
+    var windowID: CGWindowID?
+    var region: CGRect?
+    var systemAudio = true
+    var microphone = false
+    var micDeviceID: String?
+    var fps = 60
+    var countdown = 3
+}
+
 enum ExportPhase: Equatable {
     case idle
     case running
@@ -18,6 +44,8 @@ enum ExportPhase: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var screen: AppScreen = .record
+    @Published var capture = CaptureConfig()
+    @Published var floatingBarVisible = false
     @Published private(set) var project: StudioProject?
     @Published var projectURL: URL?
     @Published var dirty = false
@@ -55,20 +83,67 @@ final class AppModel: ObservableObject {
     private(set) var exportStarted = Date()
 
     let recorder = ScreenRecorder()
-    private let hud = RecordingHUD()
+    let hud = RecordingHUD()
     let catalog = CaptureCatalog()
     /// 菜单栏与录制结束回调共用同一入口，即使主窗口已关闭也能打开。
     var revealWindow: (() -> Void)?
+    var hideMainWindow: (() -> Void)?
     private var exporter: ProcessRunner?
     private var recorderObservation: AnyCancellable?
+    private var catalogObservation: AnyCancellable?
 
     init() {
         // 菜单和窗口直接读取录制器的当前状态，无需维护第二份标记。
         recorderObservation = recorder.$phase.dropFirst().receive(on: RunLoop.main).sink { [weak self] phase in
             guard let self else { return }
             self.objectWillChange.send()
-            if phase == self.recorder.phase { self.hud.update(phase, recorder: self.recorder) }
-            if phase == .idle && self.screen == .record { self.revealWindow?() }
+            if phase == self.recorder.phase {
+                self.hud.update(phase, recorder: self.recorder, model: self)
+            }
+            if phase == .idle && self.screen == .record {
+                if self.hud.startedFromFloatingBar {
+                    self.showFloatingLaunchBar()
+                } else {
+                    self.revealWindow?()
+                }
+            }
+        }
+        catalogObservation = catalog.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.objectWillChange.send()
+            if self.floatingBarVisible && !self.recorder.isActive {
+                self.hud.refreshLaunchBarSize()
+            }
+        }
+    }
+
+    var selectedDisplay: CaptureCatalog.DisplayOption? {
+        catalog.displays.first { $0.id == capture.displayID } ?? catalog.displays.first
+    }
+
+    var selectedWindow: CaptureCatalog.WindowOption? {
+        catalog.windows.first { $0.id == capture.windowID } ?? catalog.windows.first
+    }
+
+    var captureTarget: CaptureTarget? {
+        switch capture.mode {
+        case .screen: return selectedDisplay.map(CaptureTarget.display)
+        case .window: return selectedWindow.map(CaptureTarget.window)
+        case .region:
+            guard let display = selectedDisplay, let region = capture.region else { return nil }
+            return .region(display, region)
+        }
+    }
+
+    var captureSourceName: String {
+        switch capture.mode {
+        case .screen:
+            return selectedDisplay?.name.components(separatedBy: "（").first ?? SourceMode.screen.rawValue
+        case .window:
+            if let win = selectedWindow { return win.appName }
+            return SourceMode.window.rawValue
+        case .region:
+            return capture.region.map { "\(Int($0.width)) × \(Int($0.height))" } ?? SourceMode.region.rawValue
         }
     }
 
@@ -219,26 +294,32 @@ final class AppModel: ObservableObject {
                 }
             }
             let localProject = dstDir.appendingPathComponent("project.json")
+            hideFloatingLaunchBar()
             adopt(try StudioProject.load(from: fm.fileExists(atPath: localProject.path) ? localProject : bundleProject), file: nil)
             saved = project
             dirty = false
+            revealWindow?()
         } catch { alert = error.localizedDescription }
     }
 
     func openVideo(_ url: URL) {
         guard !recorder.isActive, !showExport, confirmLeavingProject() else { return }
+        hideFloatingLaunchBar()
         var p = StudioProject(inputURL: url)
         p.normalize()
         adopt(p, file: nil)
+        revealWindow?()
     }
 
     @discardableResult
     func openProject(_ url: URL) -> Bool {
         guard !recorder.isActive, !showExport, confirmLeavingProject() else { return false }
         do {
+            hideFloatingLaunchBar()
             let p = try StudioProject.load(from: url)
             adopt(p, file: url)
             AppFiles.noteRecent(url)
+            revealWindow?()
             return true
         } catch {
             alert = error.localizedDescription
@@ -387,18 +468,106 @@ final class AppModel: ObservableObject {
 
     func cancelExport() { exporter?.cancel() }
 
-    func showRecordingControls() { hud.update(recorder.phase, recorder: recorder) }
+    func showRecordingControls() { hud.update(recorder.phase, recorder: recorder, model: self) }
 
-    func record(_ request: RecordingRequest, countdown: Int) {
-        hud.start()
+    func showFloatingLaunchBar() {
+        guard !recorder.isActive else { showRecordingControls(); return }
+        hideMainWindow?()
+        floatingBarVisible = true
+        hud.showLaunchBar(model: self)
+        if !catalog.loadedOnce && !catalog.loading {
+            Task { await catalog.reload() }
+        }
+    }
+
+    func hideFloatingLaunchBar() {
+        floatingBarVisible = false
+        hud.hideLaunchBar()
+    }
+
+    func toggleFloatingLaunchBar() {
+        if recorder.isActive {
+            showRecordingControls()
+        } else if floatingBarVisible {
+            hideFloatingLaunchBar()
+        } else {
+            showFloatingLaunchBar()
+        }
+    }
+
+    func openStudioWindow(mode: SourceMode? = nil) {
+        if let mode { capture.mode = mode }
+        hideFloatingLaunchBar()
+        if project == nil { screen = .record }
+        revealWindow?()
+    }
+
+    func pickRegion(returnToFloatingBar: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            if !catalog.loadedOnce && !catalog.loading { await catalog.reload() }
+            guard let display = selectedDisplay else {
+                alert = catalog.errorMessage ?? "未检测到可用显示器，请先允许屏幕录制权限。"
+                return
+            }
+            let main = returnToFloatingBar ? nil : NSApp.keyWindow
+            if returnToFloatingBar { hud.hideLaunchBar() } else { main?.orderOut(nil) }
+            RegionPicker.pick(on: display.id) { [weak self] rect in
+                guard let self else { return }
+                if let rect {
+                    self.capture.mode = .region
+                    self.capture.displayID = display.id
+                    self.capture.region = rect
+                }
+                if returnToFloatingBar {
+                    self.showFloatingLaunchBar()
+                } else {
+                    main?.makeKeyAndOrderFront(nil)
+                }
+            }
+        }
+    }
+
+    func startCurrentCapture(fromFloatingBar: Bool) {
+        Task {
+            if !catalog.loadedOnce && !catalog.loading { await catalog.reload() }
+            if capture.mode == .region && capture.region == nil {
+                pickRegion(returnToFloatingBar: fromFloatingBar)
+                return
+            }
+            guard let target = captureTarget else {
+                alert = catalog.errorMessage ?? "请先选择要录制的屏幕、窗口或区域。"
+                if !fromFloatingBar { revealWindow?() }
+                return
+            }
+            let request = RecordingRequest(
+                target: target,
+                systemAudio: capture.systemAudio,
+                microphone: capture.microphone,
+                microphoneID: capture.microphone ? capture.micDeviceID : nil,
+                fps: capture.fps,
+                outputFolder: AppFiles.recordingsFolder
+            )
+            record(request, countdown: capture.countdown, fromFloatingBar: fromFloatingBar)
+        }
+    }
+
+    func record(_ request: RecordingRequest, countdown: Int, fromFloatingBar: Bool = false) {
+        floatingBarVisible = false
+        hud.start(fromFloatingBar: fromFloatingBar)
         recorder.start(request, countdown: countdown) { [weak self] result in
             guard let self else { return }
-            self.revealWindow?()
             switch result {
             case .success(let recording):
-                if self.hud.cancelled { AppFiles.noteRecent(recording.projectURL) }
-                else { self.openProject(recording.projectURL) }
-            case .failure(let error): self.alert = error.localizedDescription
+                if self.hud.cancelled {
+                    AppFiles.noteRecent(recording.projectURL)
+                    if fromFloatingBar { self.showFloatingLaunchBar() } else { self.revealWindow?() }
+                } else {
+                    self.openProject(recording.projectURL)
+                }
+            case .failure(let error):
+                self.alert = error.localizedDescription
+                self.revealWindow?()
             }
         }
     }
