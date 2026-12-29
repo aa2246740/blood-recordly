@@ -30,6 +30,10 @@
 
 [逐轮数据与输出摘要](standard.json)中每行是一个独立测试组，用同一引擎比较新旧版本。不同组在不同时段运行，机器负载有波动。比较两种语言时请看直接交替执行的测试。
 
+在[优化后的提交](https://github.com/aa2246740/blood-recordly/commit/80bcc9e8123653124d11d90ee5c445e15abc5f86)上，又单独交替导出同一段 3 秒 1080p 含音频视频 [12 轮](optimized.json)。Blood 用时中位数 0.866 秒，Rust 0.882 秒，差 1.8%。按每轮先后，Blood 赢了 5 轮，Rust 赢了 7 轮。两者差距小于轮间波动。音频和视频解码后与旧版相同。
+
+本机还通过了 79 项应用自检、14 项 Blood、11 项 Rust、42 项时间线和 15 项媒体测试。解压本机包后，用包内脚本、动态库和本机 Python 3.14.3 实际导出，普通示例与旧版相同，开启抠像的 Blood 成片与 Rust 成片逐字节相同。
+
 另测同一段 1080p 视频，固定新版 Rust 和像素格式，libx264 用时 0.903 秒，VideoToolbox 硬编码用时 0.911 秒。后者使用 h264_videotoolbox、allow_sw=0、q:v=65。它只在六轮里赢了两轮，且两种有损编码的质量参数、文件大小和图像并不等价。没有更换默认编码器。[VideoToolbox](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_requirehardwareacceleratedvideoencoder) 和 ANE 分别测试。
 
 ## ANE 能帮上哪一步
@@ -67,6 +71,7 @@ make bench
 python3 bench/zoom_bench.py
 python3 baseline/run.py
 python3 bench/mac_export.py
+python3 bench/run.py --only e2e --rounds-e2e 12
 swiftc -O -target arm64-apple-macos15.0 bench/vision_ocr.swift -o .build/vision-ocr
 .build/vision-ocr
 ```
