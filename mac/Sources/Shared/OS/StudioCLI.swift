@@ -1,0 +1,114 @@
+import Foundation
+
+enum RenderEngine: String, CaseIterable, Identifiable, Codable {
+    case blood
+    case rust
+    var id: String { rawValue }
+    var displayName: String { self == .blood ? "Blood" : "Rust" }
+    var detail: String { self == .blood ? "Blood 语言原生引擎" : "Rust 原生引擎" }
+}
+
+enum OutputFormat: String, CaseIterable, Identifiable {
+    case mp4, gif
+    var id: String { rawValue }
+    var displayName: String { self == .mp4 ? "MP4 视频" : "GIF 动图" }
+}
+
+struct StudioError: LocalizedError {
+    var message: String
+    var log: String = ""
+    var errorDescription: String? { message }
+}
+
+/// 调用 scripts/studio.py 的封装。所有调用都写一份临时工程（全部绝对路径），
+/// 输出先写到目标目录内的临时文件，成功后再原子替换，避免半成品覆盖已有文件。
+struct StudioCLI {
+    var toolchain: Toolchain
+
+    private func requireReady() throws -> (URL, URL, URL) {
+        guard let py = toolchain.python else { throw StudioError(message: "未找到 python3，请先安装（brew install python）。") }
+        guard toolchain.ffmpeg != nil, toolchain.ffprobe != nil else {
+            throw StudioError(message: "未找到 ffmpeg / ffprobe，请先安装（brew install ffmpeg）。")
+        }
+        guard let root = toolchain.studioRoot, let script = toolchain.studioScript else {
+            throw StudioError(message: "未找到渲染脚本 scripts/studio.py。")
+        }
+        return (py, script, root)
+    }
+
+    static func temporaryDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShuangJing", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 写出供 CLI 使用的临时工程（绝对路径）。
+    static func writeTemporaryProject(_ project: StudioProject, in dir: URL) throws -> URL {
+        var p = project
+        p.normalize()
+        let url = dir.appendingPathComponent("project.json")
+        let data = try JSONSerialization.data(withJSONObject: p.jsonObject(relativeTo: nil),
+                                              options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    static func lastMeaningfulLines(_ text: String, count: Int = 6) -> String {
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return lines.suffix(count).joined(separator: "\n")
+    }
+
+    func exportArguments(script: URL, project: URL, output: URL, engine: RenderEngine) -> [String] {
+        [script.path, "export", project.path, output.path, "--engine", engine.rawValue]
+    }
+
+    func previewArguments(script: URL, project: URL, output: URL, engine: RenderEngine, time: Double) -> [String] {
+        [script.path, "preview", project.path, output.path, "--engine", engine.rawValue,
+         "--time", String(format: "%.3f", max(0, time))]
+    }
+
+    /// 渲染单帧，返回 PNG 数据。
+    func preview(project: StudioProject, time: Double, engine: RenderEngine, runner: ProcessRunner = ProcessRunner()) async throws -> Data {
+        let (py, script, root) = try requireReady()
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let proj = try Self.writeTemporaryProject(project, in: dir)
+        let out = dir.appendingPathComponent("frame.png")
+        let r = try await runner.run(py, arguments: previewArguments(script: script, project: proj, output: out, engine: engine, time: time), cwd: root)
+        if r.cancelled { throw CancellationError() }
+        guard r.status == 0, let data = try? Data(contentsOf: out), !data.isEmpty else {
+            let tail = Self.lastMeaningfulLines(r.stderr)
+            throw StudioError(message: tail.isEmpty ? "\(engine.displayName) 预览失败（退出码 \(r.status)）" : tail, log: r.stderr)
+        }
+        return data
+    }
+
+    /// 导出成片。progress 收到 CLI stderr 的每一行。
+    func export(project: StudioProject, to destination: URL, engine: RenderEngine, runner: ProcessRunner,
+                onLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessRunner.Result {
+        let (py, script, root) = try requireReady()
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let proj = try Self.writeTemporaryProject(project, in: dir)
+        let fm = FileManager.default
+        let destDir = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let ext = destination.pathExtension.lowercased() == "gif" ? "gif" : "mp4"
+        let temp = destDir.appendingPathComponent(".双镜-导出中-\(UUID().uuidString.prefix(8)).\(ext)")
+        defer { try? fm.removeItem(at: temp) }
+        let r = try await runner.run(py, arguments: exportArguments(script: script, project: proj, output: temp, engine: engine),
+                                     cwd: root, onLine: onLine)
+        if r.cancelled { throw CancellationError() }
+        guard r.status == 0, let size = (try? fm.attributesOfItem(atPath: temp.path))?[.size] as? NSNumber, size.intValue > 0 else {
+            let tail = Self.lastMeaningfulLines(r.stderr)
+            throw StudioError(message: tail.isEmpty ? "\(engine.displayName) 导出失败（退出码 \(r.status)）" : tail, log: r.stderr)
+        }
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: temp)
+        } else {
+            try fm.moveItem(at: temp, to: destination)
+        }
+        return r
+    }
+}
