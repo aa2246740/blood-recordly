@@ -10,20 +10,9 @@ pub const SUGGEST_TAIL_MS: i64 = 500i64
 pub const SUGGEST_MIN_LEAD_MS: i64 = 500i64
 pub const SUGGEST_MAX_DELAY_MS: i64 = 500i64
 
-/// Builds editable auto-zoom suggestion regions from explicit click events, excluding
-/// manual reserved spans and applying delayed anticipation shifts.
-///
-/// - `clicks`: sorted nondecreasing triples `[t_ms, x, y]` in edited ms (`0 <= t < duration`,
-///   `x, y in 0..=1_000_000`).
-/// - `reserved`: sorted disjoint half-open pairs `[start_ms, end_ms)` within `duration` (`start < end`).
-/// - `out`: caller output buffer with at least `4 * (clicks.len() / 3)` elements; each emitted
-///   region writes `[start_ms, end_ms, focus_x, focus_y]`.
-/// - `duration`: edited clip length in ms (`1..=86_400_000`).
-///
-/// Runs in `O(clicks + reserved)` time with zero heap allocations.
-/// Returns the number of regions written (`>= 0`), or `-1` if any input is invalid (without mutating `out`).
-@export("suggest_zooms")
-pub fn suggest_zooms(
+/// Plain Blood implementation shared by `@export("suggest_zooms")` and in-package `@budget` tests.
+@inline
+pub fn suggest_zooms_impl(
     clicks: [u32],
     reserved: [u32],
     mut out: [u32],
@@ -145,4 +134,26 @@ pub fn suggest_zooms(
     }
 
     written.to_i32()
+}
+
+/// Builds editable auto-zoom suggestion regions from explicit click events, excluding
+/// manual reserved spans and applying delayed anticipation shifts.
+///
+/// - `clicks`: sorted nondecreasing triples `[t_ms, x, y]` in edited ms (`0 <= t < duration`,
+///   `x, y in 0..=1_000_000`).
+/// - `reserved`: sorted disjoint half-open pairs `[start_ms, end_ms)` within `duration` (`start < end`).
+/// - `out`: caller output buffer with at least `4 * (clicks.len() / 3)` elements; each emitted
+///   region writes `[start_ms, end_ms, focus_x, focus_y]`.
+/// - `duration`: edited clip length in ms (`1..=86_400_000`).
+///
+/// Runs in `O(clicks + reserved)` time with zero heap allocations.
+/// Returns the number of regions written (`>= 0`), or `-1` if any input is invalid (without mutating `out`).
+@export("suggest_zooms")
+pub fn suggest_zooms(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    suggest_zooms_impl(clicks, reserved, mut out, duration)
 }

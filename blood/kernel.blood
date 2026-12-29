@@ -1,4 +1,4 @@
-// Kernel: hot pixel fill, alpha-forcing contiguous copy, and LUT-based nearest-neighbour row gather tuned for LLVM auto-vectorization and zero inner-loop bounds checks.
+// Kernel: hot pixel fill, alpha-forcing contiguous copy, and stack-LUT nearest-neighbour row gather tuned for LLVM auto-vectorization and zero inner-loop bounds checks.
 // Reference: engine_tests.blood#ref_render_frame
 // Test: engine_tests.blood#optimized render_frame matches scalar reference across zooms, padding, radii, and overlays
 namespace duojing
@@ -7,10 +7,11 @@ namespace duojing
 pub const OPAQUE_ALPHA_MASK: u32 = 0xFF00_0000u32
 /// Power-of-two window length (>= MAX_DIM = 8192) enabling statically-proven bounds-check-free gathers.
 pub const GATHER_WIN_LEN: u64 = 8192u64
-pub const GATHER_WIN_MASK: u32 = 8191u32
+pub const GATHER_WIN_MASK_U16: u16 = 8191u16
 
-/// Computes floor(sqrt(n)) for any u64 without floating-point rounding ambiguity.
+/// Computes floor(sqrt(n)) for bounded inputs (`n <= 4_194_304` from `r <= 2048`).
 @inline
+@overflow(wrap)
 pub fn isqrt_u64(n: u64) -> u64 {
     if n < 2u64 {
         return n
@@ -71,9 +72,9 @@ pub fn copy_opaque_span(
 /// identity that lets LLVM eliminate all per-pixel bounds checks in safe Blood.
 @inline
 @overflow(wrap)
-pub fn gather_opaque_win8192(
+pub fn gather_opaque_win8192_u16(
     src_win: [u32],
-    x_lut: [u32],
+    x_lut: [u16],
     lut_start: u64,
     mut dst: [u32],
     dst_start: u64,
@@ -94,10 +95,10 @@ pub fn gather_opaque_win8192(
         while off <= limit4 {
             let lu = lut_start + off
             let d = dst_start + off
-            let i0 = (x_lut[lu] & GATHER_WIN_MASK).to_u64()
-            let i1 = (x_lut[lu + 1u64] & GATHER_WIN_MASK).to_u64()
-            let i2 = (x_lut[lu + 2u64] & GATHER_WIN_MASK).to_u64()
-            let i3 = (x_lut[lu + 3u64] & GATHER_WIN_MASK).to_u64()
+            let i0 = (x_lut[lu] & GATHER_WIN_MASK_U16).to_u64()
+            let i1 = (x_lut[lu + 1u64] & GATHER_WIN_MASK_U16).to_u64()
+            let i2 = (x_lut[lu + 2u64] & GATHER_WIN_MASK_U16).to_u64()
+            let i3 = (x_lut[lu + 3u64] & GATHER_WIN_MASK_U16).to_u64()
             dst[d] = src_win[i0] | OPAQUE_ALPHA_MASK
             dst[d + 1u64] = src_win[i1] | OPAQUE_ALPHA_MASK
             dst[d + 2u64] = src_win[i2] | OPAQUE_ALPHA_MASK
@@ -106,7 +107,7 @@ pub fn gather_opaque_win8192(
         }
     }
     while off < count {
-        let idx = (x_lut[lut_start + off] & GATHER_WIN_MASK).to_u64()
+        let idx = (x_lut[lut_start + off] & GATHER_WIN_MASK_U16).to_u64()
         dst[dst_start + off] = src_win[idx] | OPAQUE_ALPHA_MASK
         off += 1u64
     }
@@ -116,9 +117,9 @@ pub fn gather_opaque_win8192(
 /// than 8192 elements remain after the current source row.
 @inline
 @overflow(wrap)
-pub fn gather_opaque_tail(
+pub fn gather_opaque_tail_u16(
     src_row: [u32],
-    x_lut: [u32],
+    x_lut: [u16],
     lut_start: u64,
     mut dst: [u32],
     dst_start: u64,
@@ -143,9 +144,10 @@ pub fn gather_opaque_tail(
 /// Populates a precomputed nearest-neighbour lookup table for axis length `inner_len`:
 ///   `lut[u] = origin + (u * crop_len) / inner_len`
 /// Computed identically with exact quotient/remainder tracking (zero divisions in loop).
+/// Validated callers guarantee `origin + crop_len <= 8192`, so every entry fits in `u16`.
 @inline
 @overflow(wrap)
-pub fn build_axis_lut(mut lut: [u32], origin: u64, crop_len: u64, inner_len: u64) {
+pub fn build_axis_lut_u16(mut lut: [u16], origin: u64, crop_len: u64, inner_len: u64) {
     if inner_len == 0u64 || inner_len > lut.len() {
         return
     }
@@ -155,7 +157,7 @@ pub fn build_axis_lut(mut lut: [u32], origin: u64, crop_len: u64, inner_len: u64
     let rem: u64 = 0u64
     let u: u64 = 0u64
     while u < inner_len {
-        lut[u] = q.to_u32()
+        lut[u] = q.to_u16()
         q += q_step
         rem += r_step
         if rem >= inner_len {

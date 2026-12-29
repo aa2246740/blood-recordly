@@ -869,3 +869,56 @@ test "seeded differential fuzz: render_frame and suggest_zooms match scalar refe
     assert nf >= 0i32
     assert std.slice.eq(out_fast, out_ref)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_call(
+    src: [u32],
+    mut dst: [u32],
+    params: [u32],
+    mut state: [u32],
+) -> i32 {
+    render_frame_impl(src, mut dst, params, mut state)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_suggest_call(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    suggest_zooms_impl(clicks, reserved, mut out, duration)
+}
+
+test "render_frame and suggest_zooms perform zero heap allocations on hot paths" {
+    // Exercise both identity path and scaled stack-LUT tiers (<=256 and >256..<=2048).
+    let w_u: u32 = 320u32
+    let h_u: u32 = 180u32
+    let src = make_pattern_src(w_u.to_u64(), h_u.to_u64())
+    let dst = Vec.filled<u32>(w_u.to_u64() * h_u.to_u64(), 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+
+    let p_id: Vec<u32> = [w_u, h_u, 0u32, 100u32, 80u32, 3u32, 100u32, 0u32, 0u32, 0u32, 0u32, 50u32]
+    assert zero_alloc_render_call(src, mut dst, p_id, mut state) == 1i32
+
+    // Scaled tier (>256 -> compose_scaled_2048) with padding, radius, auto-zoom, and overlays.
+    let p_scaled: Vec<u32> = [
+        w_u, h_u, 250u32, 160u32, 90u32, 5u32, 175u32, 16u32, 12u32,
+        pack_rgba(0x46u32, 0x57u32, 0xBAu32, 0u32),
+        pack_rgba(0x18u32, 0x15u32, 0x31u32, 0u32),
+        65u32,
+    ]
+    assert zero_alloc_render_call(src, mut dst, p_scaled, mut state) == 1i32
+
+    // Also confirm <=256 tier exercises zero heap allocations.
+    let small_src = make_pattern_src(64u64, 64u64)
+    let small_dst = Vec.filled<u32>(64u64 * 64u64, 0u32)
+    let small_st: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let p_small: Vec<u32> = [64u32, 64u32, 100u32, 32u32, 32u32, 9u32, 200u32, 8u32, 6u32, 0u32, 0u32, 50u32]
+    assert zero_alloc_render_call(small_src, mut small_dst, p_small, mut small_st) == 1i32
+
+    let clicks: Vec<u32> = [500u32, 100_000u32, 200_000u32, 4000u32, 300_000u32, 400_000u32]
+    let reserved: Vec<u32> = [2000u32, 3000u32]
+    let out = Vec.filled<u32>(8u64, 0u32)
+    assert zero_alloc_suggest_call(clicks, reserved, mut out, 10_000u32) == 2i32
+}
