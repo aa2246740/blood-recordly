@@ -869,7 +869,7 @@ fn suggest_zooms_rejects_malformed_inputs_without_mutation() {
             suggest_zooms(shared.as_ptr(), 3, valid_res.as_ptr(), 2, shared.as_mut_ptr(), 4, 5000),
             -1
         );
-        // Valid 0-length FFI call with non-null aligned disjoint pointers succeeds with 0
+    // Valid 0-length FFI call with non-null aligned disjoint pointers succeeds with 0
         let a = [0u32; 1];
         let b = [0u32; 1];
         let mut c = [0xBAD0_CAFEu32; 1];
@@ -877,4 +877,162 @@ fn suggest_zooms_rejects_malformed_inputs_without_mutation() {
         assert_eq!(c[0], 0xBAD0_CAFE);
     }
     assert_eq!(out, sentinel);
+}
+
+#[test]
+fn render_frame_edge_boundaries_and_offscreen_overlays() {
+    // 1. Exact min dimensions 16x16 with max pad=4, max radius=4 -> inner=8==2*r, ly=0 is 100% gradient.
+    let w = 16u32;
+    let h = 16u32;
+    let src = vec![pack_rgb(9, 8, 7); (w * h) as usize];
+    let mut dst = vec![0u32; (w * h) as usize];
+    let mut state = [0u32; STATE_LEN];
+    let bg_top = pack_rgb(100, 120, 140);
+    let bg_bot = pack_rgb(100, 120, 140);
+    let params = [w, h, 86_400_000, 15, 15, 0, 100, 4, 4, bg_top, bg_bot, 95];
+    assert!(render_frame_safe(&src, &mut dst, &params, &mut state));
+    // Row y=4 (ly=0): dx>=1 everywhere, dy=4 -> dx^2+16 > 16 everywhere -> entire row is gradient!
+    for x in 0..w {
+        assert_eq!(dst[(4 * w + x) as usize], bg_top);
+    }
+    // Nondecreasing exact max timestamp prev_t == time_ms == 86_400_000 must succeed.
+    assert!(render_frame_safe(&src, &mut dst, &params, &mut state));
+
+    // 2. Click ring exact age=399 (drawn, R=34) vs age=400 (not drawn), plus off-screen projected focus
+    // whose ring arc still clips into the frame.
+    let w2 = 64u32;
+    let h2 = 64u32;
+    let src2 = vec![pack_rgb(10, 20, 30); (w2 * h2) as usize];
+    let mut dst399 = vec![0u32; (w2 * h2) as usize];
+    let mut dst400 = vec![0u32; (w2 * h2) as usize];
+    // Manual zoom 400% (cw=16, ch=16) focused at (56, 32) -> ox=48, oy=24.
+    // Cursor projects to (32, 32). Recorded click at (47, 26) projects to cx=-4, cy=8 (off-screen left).
+    // At age=399: R = 10 + 399/16 = 34 -> cx + R = 30 -> ring crosses (30, 8) inside output frame!
+    let mut st399 = [1, 1000, 56 * 256, 32 * 256, 1, 1000, 47, 26];
+    let p399 = [
+        w2,
+        h2,
+        1399,
+        56,
+        32,
+        FLAG_SHOW_POINTER | FLAG_MANUAL_ZOOM,
+        400,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    assert!(render_frame_safe(&src2, &mut dst399, &p399, &mut st399));
+    assert_eq!(dst399[(8 * w2 + 30) as usize], CLICK_RING_COLOR);
+    assert_eq!(dst399[(8 * w2 + 28) as usize], CLICK_RING_COLOR); // d2 = 32^2 = (R-2)^2
+    assert_eq!(dst399[(8 * w2 + 27) as usize], pack_rgb(10, 20, 30)); // inside hollow ring
+
+    let mut st400 = [1, 1000, 56 * 256, 32 * 256, 1, 1000, 47, 26];
+    let p400 = [
+        w2,
+        h2,
+        1400,
+        56,
+        32,
+        FLAG_SHOW_POINTER | FLAG_MANUAL_ZOOM,
+        400,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    assert!(render_frame_safe(&src2, &mut dst400, &p400, &mut st400));
+    assert_eq!(dst400[(8 * w2 + 30) as usize], pack_rgb(10, 20, 30));
+    assert_eq!(dst400[(8 * w2 + 28) as usize], pack_rgb(10, 20, 30));
+
+    // 3. Auto-zoom hold plateau (age=1500 still peak) & zoom-out (age=1625 midpoint, age=1750 base)
+    // and second click overriding recorded focus/time.
+    let mut st_z = [0u32; STATE_LEN];
+    let mut dst_z = vec![0u32; (w2 * h2) as usize];
+    let mut ref_z = vec![0u32; (w2 * h2) as usize];
+    let mut ref_st = st_z;
+    for &(t, px, py, flags) in &[
+        (100u32, 20u32, 20u32, FLAG_CLICK | FLAG_AUTO_ZOOM),
+        (1600, 20, 20, FLAG_AUTO_ZOOM), // age=1500 -> peak zoom
+        (1725, 20, 20, FLAG_AUTO_ZOOM), // age=1625 -> midpoint zoom
+        (1850, 20, 20, FLAG_AUTO_ZOOM), // age=1750 -> z=100
+        (2000, 40, 44, FLAG_CLICK | FLAG_AUTO_ZOOM), // new click overrides focus
+        (2250, 40, 44, FLAG_AUTO_ZOOM), // age=250 on new click -> peak zoom at (40,44)
+    ] {
+        let p = [w2, h2, t, px, py, flags, 300, 4, 4, bg_top, bg_bot, 50];
+        assert!(render_frame_safe(&src2, &mut dst_z, &p, &mut st_z));
+        assert!(reference_render_frame(&src2, &mut ref_z, &p, &mut ref_st));
+        assert_eq!(st_z, ref_st);
+        assert_eq!(dst_z, ref_z);
+    }
+    assert_eq!(st_z[5], 2000);
+    assert_eq!(st_z[6], 40);
+    assert_eq!(st_z[7], 44);
+}
+
+#[test]
+fn suggest_zooms_extremes_and_adjacent_reserved() {
+    // 1. Minimum duration = 1, click at t = 0.
+    let mut out = [0xDEAD_BEEFu32; 7];
+    assert_eq!(suggest_zooms_safe(&[0, 0, 1_000_000], &[], &mut out, 1), Some(1));
+    assert_eq!(&out[0..4], &[0, 1, 0, 1_000_000]);
+    // Extra elements beyond written regions must remain untouched.
+    assert_eq!(&out[4..7], &[0xDEAD_BEEF; 3]);
+
+    // 2. Maximum duration = 86_400_000, click at last valid ms (no overflow in l + 500).
+    let mut out_max = [0u32; 4];
+    assert_eq!(
+        suggest_zooms_safe(&[86_399_999, 42, 99], &[], &mut out_max, 86_400_000),
+        Some(1)
+    );
+    assert_eq!(out_max, [86_398_999, 86_400_000, 42, 99]);
+
+    // 3. Adjacent half-open reserved intervals [0, 1000) and [1001, 2000) leave exact 1ms slot at t=1000,
+    // and [1000, 2000), [2000, 3000) are valid disjoint reserved spans.
+    let mut out_gap = [0u32; 4];
+    assert_eq!(
+        suggest_zooms_safe(&[1000, 5, 6], &[0, 1000, 1001, 2000], &mut out_gap, 2000),
+        Some(1)
+    );
+    assert_eq!(out_gap, [1000, 1001, 5, 6]);
+
+    // Adjacent reserved [1000, 2000) and [2000, 3000): click at 2000 conflicts with [2000, 3000).
+    let mut out_adj = [0u32; 8];
+    assert_eq!(
+        suggest_zooms_safe(
+            &[2000, 1, 2, 5000, 3, 4],
+            &[1000, 2000, 2000, 3000],
+            &mut out_adj,
+            10_000
+        ),
+        Some(1)
+    );
+    assert_eq!(&out_adj[0..4], &[4500, 6000, 3, 4]);
+
+    // 4. Equal-timestamp clicks merge and keep first click's focus.
+    let mut out_eq = [0u32; 8];
+    assert_eq!(
+        suggest_zooms_safe(
+            &[3000, 11, 22, 3000, 33, 44],
+            &[],
+            &mut out_eq,
+            10_000
+        ),
+        Some(1)
+    );
+    assert_eq!(&out_eq[0..4], &[2500, 4000, 11, 22]);
+
+    // 5. Cluster whose last click lands exactly on reserved start `l == a` conflicts (f < b && l >= a).
+    let mut out_edge = [0u32; 8];
+    assert_eq!(
+        suggest_zooms_safe(
+            &[1000, 1, 2, 3000, 3, 4],
+            &[3000, 4000],
+            &mut out_edge,
+            10_000
+        ),
+        Some(0)
+    );
 }
