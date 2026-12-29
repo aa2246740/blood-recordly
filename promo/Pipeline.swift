@@ -2,73 +2,12 @@ import Foundation
 import CoreGraphics
 
 extension Film {
-    func bottleneck(_ t: Double) {
-        let cards = [
-            (tr("手动剪辑放大","Manual Zoom Edits"),
-             tr("逐帧打关键帧，费时费力","Setting keyframes by hand takes time")),
-            (tr("Electron 录屏掉帧","Electron Capture Lag"),
-             tr("Recordly 占用 18.8% CPU，掉了 75 帧","Recordly · 18.8% CPU · 75 dropped frames")),
-            (tr("导出干等 15 秒","15.33 s Export Wait"),
-             tr("Recordly 导出 24 秒跟镜视频用时 15.33 秒","Recordly · 24s demo with auto-zoom"))
-        ]
-        p.scope {
-            p.c.translateBy(x:0,y:31*(1-spring(t*0.93)))
-            if chinese {
-                p.copy("录个产品 Demo",in:rect(94,314,737,156),face:song,size:127,ink:silver)
-                p.copy("不该这么折腾",in:rect(94,507,737,185),face:song,size:145,ink:orange)
-            } else {
-                p.display("Product demos",rect(95,323,724,128),silver,book,1)
-                p.display("shouldn’t hurt.",rect(95,514,737,149),orange,book,1)
-            }
-            p.label("M1 MACBOOK AIR   /   1080P60",101,791,29,steel,.left,2)
-        }
-        for (i,card) in cards.enumerated() {
-            let step = t-Double(i)*0.48
-            let y = 149+Double(i)*269
-            let x = 928.0
-            p.scope {
-                p.c.setAlpha(ease(step,-0.12,0.35))
-                p.c.translateBy(x:34*(1-spring(step*1.4)), y:0)
-                p.gradient(rect(x,y,886,220),[steel.dim(0.1),steel.dim(0.016)],horizontal:true)
-                p.line(x,y,x+886,y,steel.dim(0.51))
-                p.line(x,y,x+77,y,orange,3)
-                p.copy(card.0,in:rect(x+32,y+23,825,68),face:sans,size:52,ink:white)
-                p.copy(card.1,in:rect(x+32,y+104,825,49),face:medium,size:36,ink:silver)
-                let left = x+33, baseline = y+185
-                p.line(left,baseline,left+814,baseline,steel.dim(0.6),2)
-                switch i {
-                case 0:
-                    for j in 0..<8 {
-                        let px = left+Double(j)*113+10
-                        p.scope {
-                            p.c.translateBy(x:px,y:baseline)
-                            p.c.rotate(by:.pi/4)
-                            p.fill(rect(-7,-7,14,14),Double(j) <= t ? hot : steel)
-                        }
-                    }
-                case 1:
-                    for j in 0..<74 {
-                        let missing = assets.gaps[1].contains(Int(max(0,step)*21)+j)
-                        let px = left+Double(j)*11
-                        if missing { p.cross(px+3,baseline,hot,5) }
-                        else { p.fill(rect(px,baseline-11,6,22),steel.dim(0.75)) }
-                    }
-                default:
-                    let progress = sat((step+0.25)/8)
-                    let px = left+814*(progress+0.007*sin(23*step))
-                    p.line(left,baseline,px,baseline,orange,8)
-                    p.line(px,baseline-13,px,baseline+13,white,3)
-                }
-            }
-        }
-    }
-
     func silicon(_ t: Double) {
-        let labels = chinese ? ["Swift 录屏","统一内存零拷贝","Metal GPU 合成","多核 x264 / 硬件编码"]
+        let labels = chinese ? ["Swift 录屏","统一内存零拷贝","Metal 2×2 GPU","多核 x264 / VT"]
                              : ["Swift Capture","Unified Zero-Copy","Metal 2×2 GPU","Parallel x264 / VT"]
         let tags = ["SWIFT","NV12","2×2","x264"]
         let cy = 461.0
-        let headline = tr("告别 Electron · 纯原生直连 Apple Silicon","NO ELECTRON · PURE APPLE SILICON")
+        let headline = tr("为 Apple Silicon 打造的原生引擎","NATIVE ON APPLE SILICON")
         if chinese {
             p.copy(headline,in:rect(85,76,1750,139),face:song,size:102,ink:silver,align:.center)
         } else {

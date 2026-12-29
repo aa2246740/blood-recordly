@@ -10,6 +10,7 @@ struct Optics {
     float4 camera; // seconds, floor y, reflection gain, door travel
     float4 scan;   // scanner y, left, right, grid density
     float4 light;  // negative plate, exposure, dispersion, gate
+    float4 clean;  // native image bounds in output pixels
 };
 
 kernel void isolate(texture2d<float, access::sample> src [[texture(0)]],
@@ -80,6 +81,15 @@ kernel void expose(texture2d<float, access::sample> plate [[texture(0)]],
     float2 p = float2(id)+.5, uv = p / size, q = uv*2.-1.;
     float t = o.camera.x, h = o.camera.y;
     float3 col = plate.sample(linearClamp,uv).rgb;
+    // Preserve UI type and actual footage. Keep optical effects on the surrounding set.
+    if (all(p >= o.clean.xy) && all(p < o.clean.zw)) {
+        float2 d = min(p-o.clean.xy, o.clean.zw-p);
+        float r = o.clean.w-o.clean.y < 200. ? .5*(o.clean.w-o.clean.y) : 0.;
+        if (length(max(r-d, 0.)) <= r) {
+            dst.write(float4(col, 1.), id);
+            return;
+        }
+    }
     if (o.light.z > 0.) {
         float2 dx = q * o.light.z / size;
         col.r = plate.sample(linearClamp,uv+dx).r;

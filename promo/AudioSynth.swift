@@ -136,7 +136,7 @@ final class AudioSynth {
     private func score() {
         let chords = [[52,59,62,66],[48,55,59,64],[50,57,62,64],[47,54,59,62]]
         let roots = [28,24,26,23]
-        let route = [0,0,1,1,3,0, 0,1,2,1,3, 0,2,3, 0,0,1,3, 0,1,2,0, 1,2,3]
+        let route = [0,0,1,1,3,0, 0,1,2,1,3, 0,2,3, 0,0,1,3, 0,1,2,0, 1,2,1,3]
         let order = [0,1,3,2,1,0,2,3,0,3,1,2,3,2,0,1]
         for bar in 0..<route.count {
             let key = route[bar], chord = chords[key]
@@ -144,9 +144,10 @@ final class AudioSynth {
             drone(barStart,chord,bars:1,gain:bar < 2 ? 0.021 : 0.028)
             for j in 0..<16 {
                 let b = barStart+Double(j)/4
-                let showcase = b >= Cut.demo && b < Cut.capture
-                let build = (b >= 17 && b < 20) || (b >= 67 && b < 70)
-                if b < 3 || (b >= 19.5 && b < 21) || (b >= 69.5 && b < 71) || b > 99.5 { continue }
+                let showcase = b >= Cut.editor && b < Cut.capture
+                let build = (b >= Cut.editor-3 && b < Cut.editor) || (b >= Cut.faster-3 && b < Cut.faster)
+                if b < 3 || (Cut.editor-0.5..<Cut.editor+1).contains(b)
+                    || (Cut.faster-0.5..<Cut.faster+1).contains(b) || b > Cut.finale-0.5 { continue }
                 if j.isMultiple(of:4) {
                     bass(b,roots[key] + (j == 12 && bar%2 == 1 ? 12 : 0),showcase ? 0.174 : 0.255)
                     if b >= 8 && (!showcase || j.isMultiple(of:8)) { kick(b,showcase ? 0.73 : 1) }
@@ -166,23 +167,25 @@ final class AudioSynth {
                 }
             }
         }
-        for b in [1.0,2,Cut.pain,Cut.promise,Cut.demo,Cut.capture,Cut.result,
-                  Cut.race,Cut.longRace,Cut.faster,Cut.size,Cut.text,Cut.silicon,Cut.endTitle] {
-            impact(b,[2,Cut.promise,Cut.faster,Cut.endTitle].contains(b) ? 0.67 : 0.34)
+        for b in [1.0,2,Cut.launch,Cut.picker,Cut.editor,Cut.playback,Cut.capture,Cut.result,
+                  Cut.race,Cut.faster,Cut.platforms,Cut.size,Cut.text,Cut.silicon,Cut.endTitle] {
+            impact(b,[2,Cut.editor,Cut.faster,Cut.endTitle].contains(b) ? 0.67 : 0.34)
         }
-        for b in [Cut.promise,Cut.faster,Cut.finale,Cut.endTitle] {
+        for b in [Cut.editor,Cut.faster,Cut.finale,Cut.endTitle] {
             sweep(b-2,2,0.42,rising:true)
             if b != Cut.finale { kick(b,1.18) }
         }
         sweep(0.04,1.14,0.36,rising:true)
         sweep(1.18,1.22,0.31,rising:false)
-        for b in [0.46,2.43,12.48,12.96,24.45,76.68,77.79,82.45,90.44,90.88,91.32] {
+        for b in [0.46,2.43,Cut.launch+0.72,Cut.inspector,Cut.size+1.7,Cut.size+2.1,
+                  Cut.text+0.45,Cut.silicon+0.44,Cut.silicon+0.88,Cut.silicon+1.32] {
             relay(b)
         }
-        for race in [ExportRace.short,ExportRace.long] {
-            relay(race.firstLock,0.43,0.23)
-            relay(race.secondLock,0.32,0.55)
+        for b in [Cut.picker,Cut.inspector,Cut.playback,Cut.platforms] {
+            sweep(b-0.72,0.72,0.22,rising:true)
         }
+        relay(ExportRace.short.firstLock,0.43,0.23)
+        relay(ExportRace.short.secondLock,0.32,0.55)
         for (b,beats) in [(Cut.result-0.82,0.82),(Cut.silicon+1.9,2.7)] {
             let span = beats*Cut.beat
             voice(b,duration:span,level:0.071,pan:0.39,dry:true) { t in
@@ -219,6 +222,7 @@ final class AudioSynth {
 
 extension AudioSynth {
     private func master() throws -> [Float] {
+        func buildFilter(_ t: Double) -> Double { ease(t,-4,-0.09)*ease(t,0.08,-0.04) }
         var last = Stereo.zero, dc = Stereo.zero, filter = Stereo.zero
         var samples = [Float](repeating:0,count:length*2)
         let delay = Cut.sample(0.75)
@@ -227,8 +231,7 @@ extension AudioSynth {
             let b = Double(i)/Double(Cut.sample(1))
             let position = fract(b)
             let duck = 1-0.49*exp(-8*position)
-            let a = max(ease(b,16,19.91)*ease(b,20.08,19.96),
-                        ease(b,66,69.91)*ease(b,70.08,69.96))
+            let a = max(buildFilter(b-Cut.editor), buildFilter(b-Cut.faster))
             if i >= delay {
                 let tail = music[i-delay]
                 music[i] += Stereo(tail.y,tail.x)*0.24
@@ -239,7 +242,7 @@ extension AudioSynth {
             last = mixdown
             let fade = ease(b,0,0.14)*ease(b,Cut.end-0.02,Cut.end-0.51)
             for ch in 0..<2 {
-                let out = 0.75*tanh(dc[ch]*1.47)*fade
+                let out = 0.759*tanh(dc[ch]*1.47)*fade
                 guard out.isFinite else { throw StudioError("音频采样值无效") }
                 samples[2*i+ch] = Float(out)
                 mean[ch] += out

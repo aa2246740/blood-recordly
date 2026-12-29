@@ -47,9 +47,11 @@ struct CaptureStudioView: View {
         .onChange(of: display?.id) { _, _ in model.capture.region = nil }
         .onChange(of: mode) { _, _ in model.capture.region = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            #if !STUDIO_SHOTS
             if !model.recorder.isActive && catalog.loadedOnce && !catalog.loading {
                 Task { await catalog.reload() }
             }
+            #endif
         }
     }
 

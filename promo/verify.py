@@ -1,4 +1,5 @@
 """逐帧解码成片，检查音画规格并提取八幕剧照和 24 格分镜。"""
+from fractions import Fraction
 from pathlib import Path
 import argparse
 import json
@@ -7,11 +8,11 @@ import struct
 import subprocess
 
 OUT = Path(__file__).resolve().parents[1] / ".build" / "promo"
-HERO = [204, 515, 848, 1542, 1824, 2558, 2827, 3280]
+HERO = [187, 437, 787, 1632, 2262, 2520, 3023, 3402]
 CONTACT = [
-    42, 145, 515, 649, 756, 848, 946, 973,
-    1145, 1330, 1542, 1824, 2005, 2150, 2259, 2401,
-    2558, 2827, 3025, 3070, 3114, 3160, 3219, 3280,
+    42, 187, 437, 643, 787, 873, 985, 1041,
+    1156, 1348, 1440, 1632, 1890, 2040, 2262, 2520,
+    2720, 3023, 3140, 3185, 3230, 3275, 3341, 3402,
 ]
 
 
@@ -50,17 +51,29 @@ def check_movie(movie, lang):
     assert (video["width"], video["height"]) == (1920, 1080)
     assert video["codec_name"] == "h264" and video["profile"] == "High"
     assert video["avg_frame_rate"] == video["r_frame_rate"] == "60/1"
-    assert video["nb_frames"] == "3360" and video["pix_fmt"] == "yuv420p"
+    assert video["nb_frames"] == "3480" and video["pix_fmt"] == "yuv420p"
     assert all(video[k] == "bt709" for k in ("color_space", "color_transfer", "color_primaries"))
+    assert video["color_range"] == "tv"
+    pts = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts",
+        "-of", "csv=p=0", movie,
+    ], text=True)
+    step = Fraction(1, 60) / Fraction(video["time_base"])
+    assert sorted(map(int, pts.splitlines())) == [n * step for n in range(3480)], "帧时间戳不连续"
     assert (audio["codec_name"], audio["sample_rate"], audio["channel_layout"]) == ("aac", "48000", "stereo")
     delta = abs(float(video["duration"]) - float(audio["duration"]))
-    assert delta == 0 and float(video["duration"]) == 56.0
+    assert delta == 0 and float(video["duration"]) == 58.0
     assert float(video["start_time"]) == float(audio["start_time"]) == 0
     assert video["tags"]["language"] == {"zh": "zho", "en": "eng"}[lang]
     offsets = atom_offsets(movie)
     assert offsets["moov"] < offsets["mdat"]
     ffmpeg(movie, "-map", "0", "-f", "null", "-")
-    return {"language": lang, "seconds": 56, "frames": 3360, "decode_errors": 0, "delta_seconds": delta, "atoms": offsets}
+    return {
+        "language": lang, "seconds": 58, "frames": 3480, "decode_errors": 0,
+        "resolution": [video["width"], video["height"]], "fps": video["avg_frame_rate"],
+        "constant_frame_spacing": True, "audio_hz": int(audio["sample_rate"]), "channels": audio["channels"],
+        "color": video["color_space"], "faststart": True, "delta_seconds": delta, "atoms": offsets,
+    }
 
 
 def check_sound(movie, lang):
@@ -78,7 +91,7 @@ def check_sound(movie, lang):
     spread = metric("LRA", summary)
     dc = metric("DC offset", overall)
     dbfs = metric("Peak level dB", overall)
-    assert -15 <= integrated <= -13 and peak < -1.0 and dbfs <= -1
+    assert -14.1 <= integrated <= -13.9 and peak < -1.0 and dbfs <= -1
     assert spread > 1 and abs(dc) < 0.001 and "silence_start" not in report
     assert metric("Number of NaNs", overall) == metric("Number of Infs", overall) == 0
     return dict(LUFS=integrated, dBTP=peak, LRA=spread, dc_offset=dc, peak_dBFS=dbfs)
