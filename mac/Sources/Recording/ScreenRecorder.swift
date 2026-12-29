@@ -37,7 +37,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
             do {
                 if req.microphone {
                     let granted = await AVCaptureDevice.requestAccess(for: .audio)
-                    if !granted { throw StudioError(message: "未获得麦克风权限。可在「系统设置 → 隐私与安全性 → 麦克风」中允许「双镜」，或关闭麦克风录制。") }
+                    if !granted { throw StudioError(message: "未获得麦克风权限。可在「系统设置 → 隐私与安全性 → 麦克风」中允许「metal-rec」，或关闭麦克风录制。") }
                 }
                 try await self.prepare(req)
                 for n in stride(from: countdown, to: 0, by: -1) {
@@ -120,7 +120,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
         config.captureMicrophone = req.microphone
         if req.microphone, let id = req.microphoneID { config.microphoneCaptureDeviceID = id }
 
-        let folder = try AppFiles.makeUniqueFolder(in: req.outputFolder, name: AppFiles.timestampName(prefix: "双镜录制"))
+        let folder = try AppFiles.makeUniqueFolder(in: req.outputFolder, name: AppFiles.timestampName(prefix: "屏幕录制"))
         let videoURL = folder.appendingPathComponent("recording.mp4")
         self.folder = folder
         self.videoURL = videoURL
@@ -253,7 +253,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
     }
 
     static func ownApplication() async throws -> SCRunningApplication? {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         let pid = ProcessInfo.processInfo.processIdentifier
         return content.applications.first { $0.processID == pid }
     }

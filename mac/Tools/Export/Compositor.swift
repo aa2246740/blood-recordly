@@ -1,6 +1,8 @@
+import CoreGraphics
 import CoreText
 import CryptoKit
 import Foundation
+import ImageIO
 import Metal
 import Vision
 
@@ -29,6 +31,8 @@ private struct Composition {
     var cursorScale: Float
     var ringAge: Float
     var padding: Float
+    var inset: Vector
+    var shadow: Float
     var radius: Float
     var passthrough: UInt32
     var source601: UInt32
@@ -44,17 +48,13 @@ private struct Composition {
         let dimensions = Vector(Float(timeline.width), Float(timeline.height))
         let limit = min(timeline.width, timeline.height) / 4
         let pad = Float(min(project.padding, limit))
-        let inner = dimensions - 2 * pad
-        let anchor = Vector(frame.focus_x, frame.focus_y)
-        let depth = Float(project.zoom) / 100
-        let strength = depth > 1 ? (frame.scale - 1) / (depth - 1) : 0
-        // Interpolate the full-depth translation, not the crop center. This
-        // keeps an off-center target stationary throughout an isolated ramp.
-        let margin = 0.5 / frame.scale
-        let center = project.cameraMode == .classic ? anchor :
-            Vector(repeating: 0.5) + (anchor - 0.5) * (strength * depth / frame.scale)
-        let crop = Vector(min(1 - margin, max(margin, center.x)),
-                          min(1 - margin, max(margin, center.y)))
+        let border = project.videoInset(canvas: CGSize(width: timeline.width, height: timeline.height),
+                                        source: CGSize(width: CVPixelBufferGetWidth(source),
+                                                       height: CVPixelBufferGetHeight(source)))
+        inset = Vector(Float(border.width), Float(border.height))
+        shadow = Float(project.shadow) / 100
+        let inner = dimensions - 2 * inset
+        let crop = frame.cropCenter(for: project)
         size = dimensions
         step = 1 / (inner * frame.scale)
         origin = crop - dimensions * 0.5 * step
@@ -64,7 +64,7 @@ private struct Composition {
             frame.cursor_scale * max(0.65, dimensions.x / 1920) * frame.scale
         ringAge = Float(frame.click_age_ms) / 400
         padding = pad
-        radius = Float(min(project.radius, limit))
+        radius = min(Float(min(project.radius, limit)), min(inner.x, inner.y) / 2)
         top = color(project.top)
         bottom = color(project.bottom)
         source601 = uses601(source)
@@ -217,6 +217,7 @@ final class Compositor {
     private let pool: OutputPool
     private let timeline: Timeline
     private let placeholder: MTLTexture
+    private let wallpaper: MTLTexture?
     private var submittedFrames = 0
 
     init(shader: Shader, timeline: Timeline, cutout: Int32?) throws {
@@ -231,6 +232,9 @@ final class Compositor {
         }
         self.cache = cache
         self.placeholder = placeholder
+        wallpaper = try timeline.project.wallpaperURL.map { url in
+            try Self.loadWallpaper(url: url, timeline: timeline, device: device)
+        }
         pool = try OutputPool(timeline: timeline)
         if let cutout {
             guard timeline.project.webcamURL != nil, let mask = PersonMask(device: cutout) else {
@@ -240,6 +244,56 @@ final class Compositor {
         } else {
             mask = nil
         }
+    }
+
+    private static func loadWallpaper(url: URL, timeline: Timeline, device: MTLDevice) throws -> MTLTexture {
+        let name = url.lastPathComponent
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            throw ExportError("无法读取背景图片「\(name)」")
+        }
+        let maxSide = max(1, min(4096, max(timeline.width, timeline.height)))
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ExportError("背景图片「\(name)」解码失败")
+        }
+        let w = timeline.width
+        let h = timeline.height
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let bytes = context.data else {
+            throw ExportError("背景图片「\(name)」画布初始化失败")
+        }
+        let (tr, tg, tb) = StudioProject.rgb(timeline.project.top)
+        let (br, bg, bb) = StudioProject.rgb(timeline.project.bottom)
+        let colors = [
+            CGColor(colorSpace: srgb, components: [CGFloat(tr) / 255, CGFloat(tg) / 255, CGFloat(tb) / 255, 1])!,
+            CGColor(colorSpace: srgb, components: [CGFloat(br) / 255, CGFloat(bg) / 255, CGFloat(bb) / 255, 1])!,
+        ] as CFArray
+        if let gradient = CGGradient(colorsSpace: srgb, colors: colors, locations: [0, 1]) {
+            // CoreGraphics Y 轴向上：顶部在 y = h，底部在 y = 0，写入纹理后第 0 行为画面顶部。
+            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: CGFloat(h)), end: .zero, options: [])
+        }
+        let scale = max(CGFloat(w) / CGFloat(max(1, image.width)), CGFloat(h) / CGFloat(max(1, image.height)))
+        let drawW = CGFloat(image.width) * scale
+        let drawH = CGFloat(image.height) * scale
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (CGFloat(w) - drawW) * 0.5, y: (CGFloat(h) - drawH) * 0.5, width: drawW, height: drawH))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false
+        )
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw ExportError("背景图片「\(name)」纹理创建失败")
+        }
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
+        return texture
     }
 
     func submit(index: Int, frame: CameraFrameC, source: CVPixelBuffer, webcam: CVPixelBuffer?,
@@ -277,6 +331,7 @@ final class Compositor {
             params.caption = Rect(Float(left), Float(top), Float(layer.width), Float(layer.height))
             textures.append(layer)
         }
+        textures.append(wallpaper ?? placeholder)
         guard let command = shader.queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
             throw ExportError("无法创建 Metal 命令缓冲区")
         }

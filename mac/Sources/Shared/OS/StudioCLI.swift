@@ -86,7 +86,12 @@ struct StudioCLI {
     }
 
     static func lastMeaningfulLines(_ text: String, count: Int = 6) -> String {
-        let lines = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .filter {
+                let trimmed = $0.trimmingCharacters(in: .whitespaces)
+                return !trimmed.isEmpty && !trimmed.hasPrefix("渲染分段 ")
+            }
         return lines.suffix(count).joined(separator: "\n")
     }
 

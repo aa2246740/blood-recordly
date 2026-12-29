@@ -35,6 +35,7 @@ FLAG_MANUAL_ZOOM = 8
 
 KNOWN_KEYS = {
     "input", "trace", "start", "end", "speed", "fps", "width", "zoom", "padding",
+    "shadow", "canvasAspect", "wallpaper", "webcamEnabled",
     "radius", "top", "bottom", "smoothing", "cursor", "autoZoom", "audio",
     "manual", "captions", "webcam", "cameraMode",
 }
@@ -169,7 +170,8 @@ def project_from_dict(data, path: str) -> Project:
         p.warnings.append(f"忽略未知字段 \"{k}\"")
     if data.get("trace") is not None:
         p.trace = _resolve_path(base, data["trace"], "trace")
-    if data.get("webcam") is not None:
+    webcam_enabled = _bool(data, "webcamEnabled", True)
+    if data.get("webcam") is not None and webcam_enabled:
         p.webcam = _resolve_path(base, data["webcam"], "webcam")
     p.start = _num(data, "start", 0.0, 0.0, MAX_TIME_MS / 1000)
     p.end = _num(data, "end", 0.0, 0.0, MAX_TIME_MS / 1000)

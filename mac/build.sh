@@ -110,6 +110,10 @@ build_app() {
   mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
   cp "$WORK/$EXE" "$stage/Contents/MacOS/$EXE"
   cp mac/Info.plist "$stage/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string metal-rec "$stage/Contents/Info.plist"
+  bash tools/generate_demo.sh
+  mkdir -p "$stage/Contents/Resources/demo"
+  cp examples/demo/{project.json,trace.csv,screen.mp4,webcam.mov} "$stage/Contents/Resources/demo/"
   printf 'APPL????' > "$stage/Contents/PkgInfo"
   cp "$WORK/AppIcon.icns" "$stage/Contents/Resources/AppIcon.icns"
   plutil -lint "$stage/Contents/Info.plist" >/dev/null
@@ -154,8 +158,9 @@ build_app() {
   # 临时（ad-hoc）签名，便于系统识别录屏权限；不需要开发者证书
   codesign --force --sign - --timestamp=none "$stage" >/dev/null 2>&1 || echo "  ⚠️ ad-hoc 签名失败（不影响开发运行）"
 
-  rm -rf "$APP"
+  rm -rf "$APP" .build/metal-rec.app
   mv "$stage" "$APP"
+  ditto "$APP" .build/metal-rec.app
   rm -rf "$WORK/stage"
   echo "✓ 已生成 $APP"
 }

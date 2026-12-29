@@ -4,17 +4,8 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension Notification.Name {
-    static let saveProject = Notification.Name("shuangjing.saveProject")
-    static let exportVideo = Notification.Name("shuangjing.exportVideo")
-    static let newRecording = Notification.Name("shuangjing.newRecording")
-}
-
-enum AppScreen: Equatable {
-    case welcome
-    case record
-    case editor
-}
+enum AppScreen { case record, editor }
+enum InspectorTab { case appearance, motion, captions }
 
 enum ExportPhase: Equatable {
     case idle
@@ -26,32 +17,45 @@ enum ExportPhase: Equatable {
 /// 主界面状态：工程、素材探测、预览与导出。
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var screen: AppScreen = .welcome
-    @Published var project: StudioProject?
+    @Published var screen: AppScreen = .record
+    @Published private(set) var project: StudioProject?
     @Published var projectURL: URL?
     @Published var dirty = false
     @Published var sourceDuration: Double = 0
     @Published var sourceSize = CGSize.zero
     @Published var sourceFPS: Double = 30
-    @Published var trace: [TraceSample] = []
-    @Published var motion = MotionTimeline.empty
-    @Published var playhead: Double = 0
-    @Published var playing = false
+    @Published var plan = CameraPlan()
+    @Published var tab: InspectorTab = .appearance
+    @Published var selection: UUID?
     @Published var engine: RenderEngine = .metal
-    @Published var encoderProfile: EncoderProfile = .auto
+    #if DUOJING_HAS_X264
+    @Published var encoderProfile: EncoderProfile = .balanced
+    #else
+    @Published var encoderProfile: EncoderProfile = .vt
+    #endif
     @Published var outputFormat: OutputFormat = .mp4
     @Published var cutout = false
-    @Published var toolchain = Toolchain.detect()
-    @Published var previewImage: NSImage?
-    @Published var previewBusy = false
-    @Published var previewError: String?
     @Published var exportPhase: ExportPhase = .idle
-    @Published var exportLog: [String] = []
-    @Published var status: String = "就绪"
+    @Published var progress = 0.0
     @Published var alert: String?
     @Published var showExport = false
+    @Published var previewError: String?
+    @Published var undoStack: [StudioProject] = []
+    @Published var redoStack: [StudioProject] = []
+    let toolchain = Toolchain.detect()
+    let playback = Playback()
+    private var saved: StudioProject?
+    private var editing = false
+    private var grouped = false
+    private var trace: [TraceSample] = []
+    private var planTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    private let planner = PreviewPlanner()
+    private var partitions: [Int: Int] = [:]
+    private(set) var exportStarted = Date()
 
     let recorder = ScreenRecorder()
+    private let hud = RecordingHUD()
     let catalog = CaptureCatalog()
     /// 菜单栏与录制结束回调共用同一入口，即使主窗口已关闭也能打开。
     var revealWindow: (() -> Void)?
@@ -60,31 +64,112 @@ final class AppModel: ObservableObject {
 
     init() {
         // 菜单和窗口直接读取录制器的当前状态，无需维护第二份标记。
-        recorderObservation = recorder.$phase.dropFirst().sink { [weak self] _ in
-            self?.objectWillChange.send()
+        recorderObservation = recorder.$phase.dropFirst().receive(on: RunLoop.main).sink { [weak self] phase in
+            guard let self else { return }
+            self.objectWillChange.send()
+            if phase == self.recorder.phase { self.hud.update(phase, recorder: self.recorder) }
+            if phase == .idle && self.screen == .record { self.revealWindow?() }
         }
     }
 
-    private var previewTask: Task<Void, Never>?
-    private var previewToken = 0
-    private var probeTask: Task<Void, Never>?
-
-    var studio: StudioCLI { StudioCLI(toolchain: toolchain) }
-
-    var clipEnd: Double {
-        guard let p = project else { return 0 }
-        return p.effectiveEnd(duration: sourceDuration)
+    var clipEnd: Double { project?.effectiveEnd(duration: sourceDuration) ?? 0 }
+    var focus: ManualFocus? { project?.manual.first { $0.id == selection } }
+    var caption: Caption? { project?.captions.first { $0.id == selection } }
+    var title: String {
+        if project?.inputURL.lastPathComponent == "screen.mp4",
+           project?.inputURL.deletingLastPathComponent().lastPathComponent == "demo" { return "示例工程" }
+        guard let file = projectURL else { return project?.inputURL.deletingPathExtension().lastPathComponent ?? "未命名" }
+        let name = file.deletingPathExtension().lastPathComponent
+        return ["project", "工程"].contains(name) ? file.deletingLastPathComponent().lastPathComponent : name
     }
 
-    func refreshToolchain() {
-        toolchain = Toolchain.detect(override: UserDefaults.standard.string(forKey: AppFiles.studioOverrideKey))
+    func beginEdit() { editing = true }
+    func endEdit() { editing = false; grouped = false }
+
+    func binding<Value>(_ key: WritableKeyPath<StudioProject, Value>, in snapshot: StudioProject) -> Binding<Value> {
+        Binding(get: { (self.project ?? snapshot)[keyPath: key] },
+                set: { value in self.edit { $0[keyPath: key] = value } })
     }
 
-    func markDirty() {
-        dirty = true
-        if let project { playhead = project.previewTime(playhead, sourceDuration: sourceDuration) }
-        rebuildMotion()
-        schedulePreview()
+    func edit(_ change: (inout StudioProject) -> Void) {
+        guard let original = project else { return }
+        var updated = original
+        change(&updated)
+        guard updated != original else { return }
+        if !grouped {
+            undoStack.append(original)
+            if undoStack.count > 100 { undoStack.removeFirst() }
+            grouped = editing
+            redoStack.removeAll()
+        }
+        apply(updated)
+    }
+
+    func undo() {
+        guard let current = project, let previous = undoStack.popLast() else { return }
+        redoStack.append(current)
+        apply(previous)
+    }
+
+    func redo() {
+        guard let current = project, let next = redoStack.popLast() else { return }
+        undoStack.append(current)
+        apply(next)
+    }
+
+    private func apply(_ updated: StudioProject) {
+        guard let old = project else { return }
+        project = updated
+        dirty = updated != saved
+        if focus == nil && caption == nil { selection = nil }
+        if old.webcamURL != updated.webcamURL { cutout = false }
+        if old.start != updated.start || old.end != updated.end || old.speed != updated.speed ||
+            old.audio != updated.audio || old.activeWebcam != updated.activeWebcam {
+            playback.configure(updated, duration: sourceDuration)
+        }
+        if old.traceURL != updated.traceURL {
+            loadAssets(updated, initial: false)
+        } else if old.zoom != updated.zoom || old.smoothing != updated.smoothing ||
+                    old.cursor != updated.cursor || old.autoZoom != updated.autoZoom ||
+                    old.cameraMode != updated.cameraMode || old.manual != updated.manual ||
+                    old.start != updated.start || old.end != updated.end || old.speed != updated.speed {
+            rebuildPlan()
+        }
+    }
+
+    func addBlock(caption: Bool) {
+        guard let project, clipEnd > project.start else { return }
+        let start = min(playback.position, max(project.start, clipEnd - 0.25))
+        let end = min(clipEnd, start + (caption ? 2 : 1.5))
+        playback.seek(start)
+        if caption {
+            let block = Caption(start: start, end: end, text: "新字幕")
+            edit { $0.captions.append(block) }
+            selection = block.id
+            tab = .captions
+        } else {
+            let block = ManualFocus(start: start, end: end, x: 0.5, y: 0.5)
+            edit { $0.manual.append(block) }
+            selection = block.id
+            tab = .motion
+        }
+    }
+
+    func removeSelection() {
+        guard let selection else { return }
+        edit {
+            $0.manual.removeAll { $0.id == selection }
+            $0.captions.removeAll { $0.id == selection }
+        }
+    }
+
+    func setFocus(_ point: CGPoint) {
+        guard let id = focus?.id else { return }
+        edit {
+            guard let index = $0.manual.firstIndex(where: { $0.id == id }) else { return }
+            $0.manual[index].x = point.x
+            $0.manual[index].y = point.y
+        }
     }
 
     func confirmLeavingProject() -> Bool {
@@ -105,37 +190,55 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func leaveEditor(for target: AppScreen) {
-        guard confirmLeavingProject() else { return }
-        playing = false
-        // 录制设置页可以返回已保存的工程。放弃的修改不能再作为已保存内容显示。
-        if dirty || target == .welcome {
-            probeTask?.cancel()
-            previewTask?.cancel()
-            previewBusy = false
-            project = nil
-            projectURL = nil
+    func leaveEditor() {
+        guard !recorder.isActive, !showExport, confirmLeavingProject() else { return }
+        playback.load(nil)
+        probeTask?.cancel()
+        planTask?.cancel()
+        project = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
+        projectURL = nil
+        dirty = false
+        screen = .record
+    }
+
+    func openDemo() {
+        guard !recorder.isActive, !showExport, confirmLeavingProject(),
+              let bundleProject = Bundle.main.url(forResource: "project", withExtension: "json", subdirectory: "demo") else { return }
+        do {
+            let fm = FileManager.default
+            let srcDir = bundleProject.deletingLastPathComponent()
+            let dstDir = AppFiles.recordingsFolder.appendingPathComponent("示例工程", isDirectory: true)
+            try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
+            for name in ["project.json", "trace.csv", "screen.mp4", "webcam.mov"] {
+                let src = srcDir.appendingPathComponent(name)
+                let dst = dstDir.appendingPathComponent(name)
+                if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                    try fm.copyItem(at: src, to: dst)
+                }
+            }
+            let localProject = dstDir.appendingPathComponent("project.json")
+            adopt(try StudioProject.load(from: fm.fileExists(atPath: localProject.path) ? localProject : bundleProject), file: nil)
+            saved = project
             dirty = false
-        }
-        screen = target
+        } catch { alert = error.localizedDescription }
     }
 
     func openVideo(_ url: URL) {
-        guard confirmLeavingProject() else { return }
+        guard !recorder.isActive, !showExport, confirmLeavingProject() else { return }
         var p = StudioProject(inputURL: url)
         p.normalize()
         adopt(p, file: nil)
-        status = "已打开视频：\(url.lastPathComponent)"
     }
 
     @discardableResult
     func openProject(_ url: URL) -> Bool {
-        guard confirmLeavingProject() else { return false }
+        guard !recorder.isActive, !showExport, confirmLeavingProject() else { return false }
         do {
             let p = try StudioProject.load(from: url)
             adopt(p, file: url)
             AppFiles.noteRecent(url)
-            status = "已打开工程：\(url.lastPathComponent)"
             return true
         } catch {
             alert = error.localizedDescription
@@ -143,120 +246,59 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func adopt(_ p: StudioProject, file: URL?) {
-        project = p
+    private func adopt(_ incoming: StudioProject, file: URL?) {
+        planTask?.cancel()
+        plan = CameraPlan()
+        trace = []
+        sourceDuration = 0
+        sourceSize = .zero
+        undoStack = []
+        redoStack = []
+        endEdit()
+        selection = nil
+        tab = .appearance
+        cutout = false
+        saved = file == nil ? nil : incoming
+        project = incoming
         projectURL = file
         dirty = file == nil
-        playhead = p.start
-        playing = false
-        previewImage = nil
         previewError = nil
+        playback.load(incoming)
         screen = .editor
-        reloadAssets()
+        loadAssets(incoming, initial: true)
     }
 
-    func reloadAssets() {
+    private func loadAssets(_ incoming: StudioProject, initial: Bool) {
         probeTask?.cancel()
-        guard let p = project else { return }
-        let input = p.inputURL
-        let traceURL = p.traceURL
-        probeTask = Task { [weak self] in
-            let probed = await MediaProbe.probe(input)
-            let samples: [TraceSample]
-            if let traceURL {
-                samples = (try? TraceCSV.load(traceURL)) ?? []
-            } else {
-                samples = []
+        probeTask = Task {
+            let info = await MediaProbe.probe(incoming.inputURL)
+            let samples = await planner.samples(incoming.traceURL)
+            guard !Task.isCancelled, let project else { return }
+            sourceDuration = info.duration
+            sourceSize = info.size
+            sourceFPS = info.fps
+            trace = samples
+            if info.duration <= 0 || info.size == .zero {
+                previewError = "无法播放「\(incoming.inputURL.lastPathComponent)」，请确认原视频还在。"
+                return
             }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self else { return }
-                self.sourceDuration = probed.duration
-                self.sourceSize = probed.size
-                self.sourceFPS = probed.fps
-                self.trace = samples
-                self.playhead = self.project?.previewTime(self.playhead, sourceDuration: probed.duration) ?? 0
-                self.rebuildMotion()
-                self.schedulePreview()
-                if !probed.exists {
-                    self.status = "找不到源视频：\(input.lastPathComponent)"
-                }
+            playback.configure(project, duration: info.duration)
+            if initial { playback.seek(project.start) }
+            rebuildPlan()
+        }
+    }
+
+    private func rebuildPlan() {
+        planTask?.cancel()
+        guard let project, sourceDuration > 0 else { return }
+        planTask = Task {
+            do {
+                let result = try await planner.build(project, duration: sourceDuration, trace: trace)
+                if !Task.isCancelled { plan = result }
+            } catch {
+                if !Task.isCancelled { alert = error.localizedDescription }
             }
         }
-    }
-
-    func rebuildMotion() {
-        guard let p = project else { motion = .empty; return }
-        let w = Int(sourceSize.width)
-        let h = Int(sourceSize.height)
-        let dur = max(0, clipEnd - p.start)
-        motion = MotionTimeline.build(project: p, trace: trace, width: w, height: h, duration: dur, engine: engine)
-    }
-
-    func setPlayhead(_ t: Double) {
-        guard let p = project else { return }
-        playhead = p.previewTime(t, sourceDuration: sourceDuration)
-        schedulePreview()
-    }
-
-    func togglePlay() {
-        playing.toggle()
-        if playing { tick() }
-    }
-
-    private func tick() {
-        guard playing, let p = project else { return }
-        let step = 1.0 / Double(max(1, p.fps))
-        let next = p.previewTime(playhead + step * p.speed, sourceDuration: sourceDuration)
-        if next <= playhead {
-            playhead = p.start
-            playing = false
-            schedulePreview()
-            return
-        }
-        playhead = next
-        schedulePreview(delay: 0.04)
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
-            await MainActor.run { self?.tick() }
-        }
-    }
-
-    func schedulePreview(delay: Double = 0.18) {
-        previewToken += 1
-        let token = previewToken
-        previewTask?.cancel()
-        guard project != nil else { return }
-        previewTask = Task { [weak self] in
-            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
-            guard !Task.isCancelled else { return }
-            await self?.runPreview(token: token)
-        }
-    }
-
-    private func runPreview(token: Int) async {
-        guard let p = project else { return }
-        previewBusy = true
-        let time = p.previewTime(playhead, sourceDuration: sourceDuration)
-        let engine = self.engine
-        do {
-            let data = try await studio.preview(project: p, time: time, engine: engine)
-            guard token == previewToken else { return }
-            if let img = NSImage(data: data) {
-                previewImage = img
-                previewError = nil
-                status = "\(engine.displayName) 预览 · \(TimeFormat.clock(time))"
-            } else {
-                previewError = "预览图片无法解码"
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard token == previewToken else { return }
-            previewError = error.localizedDescription
-            status = "预览失败"
-        }
-        if token == previewToken { previewBusy = false }
     }
 
     func save(to url: URL? = nil) {
@@ -270,10 +312,10 @@ final class AppModel: ObservableObject {
             p.normalize()
             try p.save(to: dest)
             project = p
+            saved = p
             projectURL = dest
             dirty = false
             AppFiles.noteRecent(dest)
-            status = "已保存 \(dest.lastPathComponent)"
         } catch {
             alert = "保存失败：\(error.localizedDescription)"
         }
@@ -285,7 +327,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.duojing]
         panel.nameFieldStringValue = projectURL?.lastPathComponent ?? "未命名.duojing"
         panel.canCreateDirectories = true
-        panel.title = "保存双镜工程"
+        panel.title = "保存工程"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var dest = url
         if dest.pathExtension.lowercased() != "duojing" {
@@ -295,55 +337,70 @@ final class AppModel: ObservableObject {
     }
 
     func beginExport() {
-        guard project != nil else { return }
-        if exporter == nil { cutout = false }
+        guard project != nil, exporter == nil else { return }
+        playback.pause()
+        exportPhase = .idle
         showExport = true
     }
 
+    private func receiveProgress(_ line: String) {
+        guard exportPhase == .running, line.hasPrefix("渲染") else { return }
+        let parts = line.split(separator: " ")
+        guard let counts = parts.last?.split(separator: "/"), counts.count == 2,
+              let done = Int(counts[0]), let total = Int(counts[1]), total > 0 else { return }
+        partitions[parts.count == 3 ? Int(parts[1]) ?? 0 : 0] = done
+        progress = min(0.99, Double(partitions.values.reduce(0, +)) / Double(total))
+    }
+
     func export(to destination: URL) {
-        guard let p = project, exporter == nil else { return }
+        guard var project, exporter == nil else { return }
+        let originals = [project.inputURL, project.webcamURL, project.traceURL, project.wallpaperURL, projectURL]
+        guard !originals.contains(where: { $0?.standardizedFileURL == destination.standardizedFileURL }) else {
+            exportPhase = .failed("请换个文件名，以免覆盖原素材。")
+            return
+        }
+        project.webcamURL = project.activeWebcam
         let runner = ProcessRunner()
         exporter = runner
+        partitions = [:]
+        progress = 0
+        exportStarted = Date()
         exportPhase = .running
-        let engine: RenderEngine = outputFormat == .gif && self.engine == .metal ? .rust : self.engine
-        exportLog = ["正在用 \(engine.displayName) 导出 \(outputFormat.displayName)…"]
-        let cutout = self.cutout && p.webcamURL != nil
-        let profile = encoderProfile
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.exporter = nil }
+        let selected = outputFormat == .gif && engine == .metal ? RenderEngine.rust : engine
+        let useMask = cutout && project.webcamURL != nil
+        Task { [self] in
+            defer { exporter = nil }
             do {
-                let result = try await self.studio.export(project: p, to: destination, engine: engine,
-                                                          runner: runner, cutout: cutout, encoder: profile) { line in
-                    Task { @MainActor in
-                        self.exportLog.append(line)
-                        if self.exportLog.count > 40 { self.exportLog.removeFirst(self.exportLog.count - 40) }
+                _ = try await StudioCLI(toolchain: toolchain).export(project: project, to: destination,
+                    engine: selected, runner: runner, cutout: useMask, encoder: encoderProfile) { [weak self] line in
+                        Task { @MainActor in self?.receiveProgress(line) }
                     }
-                }
-                await MainActor.run {
-                    self.exportPhase = .done(destination)
-                    self.status = String(format: "导出完成（%.1f 秒）", result.duration)
-                }
+                progress = 1
+                exportPhase = .done(destination)
             } catch is CancellationError {
-                await MainActor.run {
-                    self.exportPhase = .failed("已取消")
-                    self.status = "导出已取消"
-                }
+                exportPhase = .idle
             } catch {
-                await MainActor.run {
-                    self.exportPhase = .failed(error.localizedDescription)
-                    self.status = "导出失败"
-                }
+                exportPhase = .failed(error.localizedDescription)
             }
         }
     }
 
     func cancelExport() { exporter?.cancel() }
 
-    func acceptRecording(_ result: RecordingResult) {
-        revealWindow?()
-        guard openProject(result.projectURL) else { return }
-        status = "录制完成 · \(TimeFormat.short(result.duration)) · \(result.clickCount) 次点击"
+    func showRecordingControls() { hud.update(recorder.phase, recorder: recorder) }
+
+    func record(_ request: RecordingRequest, countdown: Int) {
+        hud.start()
+        recorder.start(request, countdown: countdown) { [weak self] result in
+            guard let self else { return }
+            self.revealWindow?()
+            switch result {
+            case .success(let recording):
+                if self.hud.cancelled { AppFiles.noteRecent(recording.projectURL) }
+                else { self.openProject(recording.projectURL) }
+            case .failure(let error): self.alert = error.localizedDescription
+            }
+        }
     }
 
     func chooseVideo() {
@@ -360,7 +417,7 @@ final class AppModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.duojing, .json]
         panel.allowsMultipleSelection = false
-        panel.title = "打开双镜工程"
+        panel.title = "打开工程"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         openProject(url)
     }
@@ -407,5 +464,18 @@ enum MediaProbe: Sendable {
             if rate > 1 { fps = Double(rate) }
         }
         return Info(duration: seconds.isFinite ? seconds : 0, size: size, fps: fps, exists: true)
+    }
+}
+
+
+private actor PreviewPlanner {
+    func samples(_ url: URL?) -> [TraceSample] {
+        guard let url else { return [] }
+        return (try? TraceCSV.load(url)) ?? []
+    }
+
+    func build(_ project: StudioProject, duration: Double, trace: [TraceSample]) throws -> CameraPlan {
+        try Task.checkCancellation()
+        return try CameraPlan.build(project: project, duration: duration, trace: trace)
     }
 }

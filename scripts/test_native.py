@@ -224,6 +224,79 @@ class NativeExportTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"original")
         self.assertFalse(list(self.folder.glob(".duojing-*")))
 
+    def test_wallpaper_formats_and_portrait_vt_export(self):
+        # 灰度 PNG、半透明 PNG 与 EXIF 旋转 JPEG 均须按 sRGB RGBA 正确叠加，且竖屏 9:16 不超过硬编尺寸限制。
+        gray_png = self.folder / "gray.png"
+        alpha_png = self.folder / "alpha.png"
+        exif_jpg = self.folder / "exif6.jpg"
+        swift_gen = """
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+let args = CommandLine.arguments
+let grayURL = URL(fileURLWithPath: args[1])
+let alphaURL = URL(fileURLWithPath: args[2])
+let exifURL = URL(fileURLWithPath: args[3])
+
+// 1. 灰度 PNG（纯中灰 128）
+let gSpace = CGColorSpaceCreateDeviceGray()
+let gCtx = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32, space: gSpace, bitmapInfo: 0)!
+gCtx.setFillColor(gray: 0.5, alpha: 1.0)
+gCtx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+let gDest = CGImageDestinationCreateWithURL(grayURL as CFURL, UTType.png.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(gDest, gCtx.makeImage()!, nil)
+CGImageDestinationFinalize(gDest)
+
+// 2. 30% 透明白色 PNG
+let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+let aCtx = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128, space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+aCtx.setFillColor(red: 1, green: 1, blue: 1, alpha: 0.3)
+aCtx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+let aDest = CGImageDestinationCreateWithURL(alphaURL as CFURL, UTType.png.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(aDest, aCtx.makeImage()!, nil)
+CGImageDestinationFinalize(aDest)
+
+// 3. EXIF Orientation 6 的 JPEG
+let jCtx = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 256, space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+jCtx.setFillColor(red: 0.1, green: 0.5, blue: 0.9, alpha: 1.0)
+jCtx.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+let jDest = CGImageDestinationCreateWithURL(exifURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(jDest, jCtx.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
+CGImageDestinationFinalize(jDest)
+"""
+        run("swift", "-e", swift_gen, gray_png, alpha_png, exif_jpg)
+
+        # 验证灰度壁纸不会导出成红色（左上角背景像素 R≈G≈B）
+        gray_proj = self.project("gray-wp", end=0.2, fps=30, padding=80, radius=0, shadow=0,
+                                 wallpaper=str(gray_png), webcam=None, captions=[])
+        gray_out = self.folder / "gray.png.out.png"
+        run(EXPORTER, "preview", gray_proj, gray_out, "--time", "0.0")
+        rgb = run("ffmpeg", "-v", "error", "-i", gray_out, "-vf", "crop=1:1:4:4",
+                  "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
+        self.assertEqual(len(rgb), 3)
+        self.assertLess(max(rgb) - min(rgb), 10, f"灰度背景偏色: {list(rgb)}")
+        self.assertTrue(95 <= rgb[0] <= 165, f"灰度背景亮度异常: {list(rgb)}")
+
+        # 验证半透明白色壁纸叠加在深色渐变上，不是纯白 (255,255,255)
+        alpha_proj = self.project("alpha-wp", end=0.2, fps=30, padding=80, radius=0, shadow=0,
+                                  top="#000000", bottom="#000000", wallpaper=str(alpha_png), webcam=None, captions=[])
+        alpha_out = self.folder / "alpha.out.png"
+        run(EXPORTER, "preview", alpha_proj, alpha_out, "--time", "0.0")
+        argb = run("ffmpeg", "-v", "error", "-i", alpha_out, "-vf", "crop=1:1:4:4",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
+        self.assertTrue(50 <= argb[0] <= 120, f"半透明背景应混合渐变而非纯白: {list(argb)}")
+
+        # 验证 EXIF-6 竖屏旋转 JPEG + 9:16 竖屏 VideoToolbox 导出成功
+        exif_proj = self.project("exif-vt", end=0.5, fps=30, width=0, canvasAspect=9.0 / 16,
+                                 padding=40, shadow=45, wallpaper=str(exif_jpg), webcam=None, captions=[])
+        exif_mp4 = self.folder / "exif_portrait.mp4"
+        run(EXPORTER, "export", exif_proj, exif_mp4, "--encoder", "vt")
+        streams = probe(exif_mp4)
+        video = next(s for s in streams if s["codec_type"] == "video")
+        self.assertEqual((video["width"], video["height"]), (720, 1280))
+        self.assertEqual(int(video["nb_frames"]), 15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

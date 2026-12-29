@@ -11,6 +11,8 @@ struct Composition {
     float cursorScale;
     float ringAge;
     float padding;
+    float2 inset;
+    float shadow;
     float radius;
     uint passthrough;
     uint source601;
@@ -96,6 +98,7 @@ kernel void compose_nv12(
     texture2d<float, access::sample> webcamUV [[texture(5)]],
     texture2d<float, access::sample> mask [[texture(6)]],
     texture2d<float, access::read> caption [[texture(7)]],
+    texture2d<float, access::sample> wallpaper [[texture(8)]],
     constant Composition &params [[buffer(0)]],
     uint2 quad [[thread_position_in_grid]]) {
     if (quad.x >= outUV.get_width() || quad.y >= outUV.get_height()) {
@@ -103,7 +106,7 @@ kernel void compose_nv12(
     }
     uint2 base = quad * 2;
     float2 center = float2(base) + 1.0f;
-    float2 halfSize = params.size * 0.5f - params.padding;
+    float2 halfSize = params.size * 0.5f - params.inset;
     float2 edge = halfSize - abs(center - params.size * 0.5f);
     bool screen = all(edge >= 1.0f) && any(edge >= params.radius + 1.0f);
     bool cursorNearby = params.cursorScale > 0.0f &&
@@ -140,6 +143,15 @@ kernel void compose_nv12(
                            params.source601);
         float alpha = roundedMask(point - params.size * 0.5f, halfSize, params.radius);
         float3 background = mix(params.top.rgb, params.bottom.rgb, point.y / params.size.y);
+        if (alpha < 1.0f) {
+            if (wallpaper.get_width() > 1) {
+                background = wallpaper.sample(linearSampler, point / params.size).rgb;
+            }
+            float blur = max(1.0f, params.size.x * 0.018f);
+            float2 distance = abs(point - params.size * 0.5f - float2(0, blur * 0.4f)) - halfSize + params.radius;
+            float outside = max(0.0f, length(max(distance, 0.0f)) - params.radius);
+            background *= 1.0f - 0.5f * params.shadow * exp(-outside * outside / (blur * blur));
+        }
         color = mix(background, color, alpha);
         if (cursorNearby || ringNearby) {
             color = pointer(color, point, params);

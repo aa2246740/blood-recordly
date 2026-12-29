@@ -26,3 +26,16 @@ enum CameraTrack {
         return frames
     }
 }
+
+extension CameraFrameC {
+    /// 运镜曲线的焦点是完全放大时的目标，过渡期间必须按实际倍率插值。
+    func cropCenter(for project: StudioProject) -> SIMD2<Float> {
+        let anchor = SIMD2(focus_x, focus_y)
+        let depth = Float(project.zoom) / 100
+        let strength = depth > 1 ? (scale - 1) / (depth - 1) : 0
+        let center = project.cameraMode == .classic ? anchor :
+            SIMD2<Float>(repeating: 0.5) + (anchor - 0.5) * (strength * depth / scale)
+        let margin = 0.5 / scale
+        return SIMD2(min(1 - margin, max(margin, center.x)), min(1 - margin, max(margin, center.y)))
+    }
+}
