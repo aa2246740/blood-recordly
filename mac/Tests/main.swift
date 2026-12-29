@@ -75,6 +75,29 @@ func testProjectRoundTrip() throws {
     }
 }
 
+func testStudioCanvas() throws {
+    let base = URL(fileURLWithPath: "/sample", isDirectory: true)
+    let legacy = try StudioProject.decode(Data(#"{"input":"clip.mp4","webcam":"camera.mov"}"#.utf8), baseDirectory: base)
+    Check.truth("旧工程默认显示画中画", legacy.activeWebcam != nil)
+    let source = CGSize(width: 1280, height: 720)
+    Check.eq("原比例沿用源尺寸", legacy.canvasSize(source: source), source)
+    var edited = legacy
+    edited.canvasAspect = 9.0 / 16
+    edited.width = edited.presetWidths(source: source)[1]
+    edited.webcamEnabled = false
+    edited.wallpaperURL = base.appendingPathComponent("studio.jpg")
+    edited.shadow = 72
+    let output = edited.canvasSize(source: source)
+    Check.eq("竖屏 1080p", output, CGSize(width: 1080, height: 1920))
+    let border = edited.videoInset(canvas: output, source: source)
+    Check.eq("竖屏保留源画面比例", (output.width - 2 * border.width) / (output.height - 2 * border.height), 16.0 / 9)
+    let reopened = try StudioProject.decode(edited.encoded(relativeTo: base), baseDirectory: base)
+    Check.eq("背景图相对路径往返", reopened.wallpaperURL, edited.wallpaperURL)
+    Check.eq("阴影设置往返", reopened.shadow, 72)
+    Check.eq("画布比例往返", reopened.canvasAspect, edited.canvasAspect)
+    Check.truth("隐藏画中画仍保留视频路径", reopened.activeWebcam == nil && reopened.webcamURL == legacy.webcamURL)
+}
+
 func testTrace() throws {
     print("轨迹")
     let csv = "time_ms,x,y,click\n0,0.1,0.2,0\n10,0.5,1.4,1\n5,0,0,0\n"
@@ -298,6 +321,7 @@ func testColorsAndTime() {
 do {
     testRecordingPhase()
     try testProjectRoundTrip()
+    try testStudioCanvas()
     try testProjectLimits()
     try testTrace()
     testMotion()

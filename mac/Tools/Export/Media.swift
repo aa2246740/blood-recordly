@@ -72,9 +72,9 @@ struct Timeline {
             first = 0
             last = count - 1
         }
-        width = project.width == 0 ? movie.width & ~1 : project.width
-        height = project.width == 0 ? movie.height & ~1 :
-            2 * Int((Double(width * movie.height) / Double(2 * movie.width)).rounded(.toNearestOrEven))
+        let canvas = project.canvasSize(source: CGSize(width: movie.width, height: movie.height))
+        width = Int(canvas.width)
+        height = Int(canvas.height)
         guard (16...8192).contains(width), (16...8192).contains(height) else {
             throw ExportError("视频宽高需在 16 到 8192 像素之间")
         }

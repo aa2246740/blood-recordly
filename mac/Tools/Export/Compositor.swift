@@ -1,7 +1,7 @@
 import CoreText
 import CryptoKit
 import Foundation
-import Metal
+import MetalKit
 import Vision
 
 private typealias Vector = SIMD2<Float>
@@ -29,6 +29,8 @@ private struct Composition {
     var cursorScale: Float
     var ringAge: Float
     var padding: Float
+    var inset: Vector
+    var shadow: Float
     var radius: Float
     var passthrough: UInt32
     var source601: UInt32
@@ -44,17 +46,13 @@ private struct Composition {
         let dimensions = Vector(Float(timeline.width), Float(timeline.height))
         let limit = min(timeline.width, timeline.height) / 4
         let pad = Float(min(project.padding, limit))
-        let inner = dimensions - 2 * pad
-        let anchor = Vector(frame.focus_x, frame.focus_y)
-        let depth = Float(project.zoom) / 100
-        let strength = depth > 1 ? (frame.scale - 1) / (depth - 1) : 0
-        // Interpolate the full-depth translation, not the crop center. This
-        // keeps an off-center target stationary throughout an isolated ramp.
-        let margin = 0.5 / frame.scale
-        let center = project.cameraMode == .classic ? anchor :
-            Vector(repeating: 0.5) + (anchor - 0.5) * (strength * depth / frame.scale)
-        let crop = Vector(min(1 - margin, max(margin, center.x)),
-                          min(1 - margin, max(margin, center.y)))
+        let border = project.videoInset(canvas: CGSize(width: timeline.width, height: timeline.height),
+                                        source: CGSize(width: CVPixelBufferGetWidth(source),
+                                                       height: CVPixelBufferGetHeight(source)))
+        inset = Vector(Float(border.width), Float(border.height))
+        shadow = Float(project.shadow) / 100
+        let inner = dimensions - 2 * inset
+        let crop = frame.cropCenter(for: project)
         size = dimensions
         step = 1 / (inner * frame.scale)
         origin = crop - dimensions * 0.5 * step
@@ -64,7 +62,7 @@ private struct Composition {
             frame.cursor_scale * max(0.65, dimensions.x / 1920) * frame.scale
         ringAge = Float(frame.click_age_ms) / 400
         padding = pad
-        radius = Float(min(project.radius, limit))
+        radius = min(Float(min(project.radius, limit)), min(inner.x, inner.y) / 2)
         top = color(project.top)
         bottom = color(project.bottom)
         source601 = uses601(source)
@@ -217,6 +215,7 @@ final class Compositor {
     private let pool: OutputPool
     private let timeline: Timeline
     private let placeholder: MTLTexture
+    private let wallpaper: MTLTexture?
     private var submittedFrames = 0
 
     init(shader: Shader, timeline: Timeline, cutout: Int32?) throws {
@@ -231,6 +230,9 @@ final class Compositor {
         }
         self.cache = cache
         self.placeholder = placeholder
+        wallpaper = try timeline.project.wallpaperURL.map { url in
+            try MTKTextureLoader(device: device).newTexture(URL: url, options: [.SRGB: false])
+        }
         pool = try OutputPool(timeline: timeline)
         if let cutout {
             guard timeline.project.webcamURL != nil, let mask = PersonMask(device: cutout) else {
@@ -277,6 +279,7 @@ final class Compositor {
             params.caption = Rect(Float(left), Float(top), Float(layer.width), Float(layer.height))
             textures.append(layer)
         }
+        textures.append(wallpaper ?? placeholder)
         guard let command = shader.queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
             throw ExportError("无法创建 Metal 命令缓冲区")
         }

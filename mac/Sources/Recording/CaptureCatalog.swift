@@ -37,14 +37,20 @@ final class CaptureCatalog: ObservableObject {
     @Published var loading = false
     @Published var errorMessage: String?
     @Published var loadedOnce = false
+    private(set) var excluded: [SCRunningApplication] = []
 
     func reload() async {
         loading = true
         defer { loading = false; loadedOnce = true }
-        microphones = Self.discoverMicrophones()
+        microphones = await Task.detached { Self.discoverMicrophones() }.value
+        guard CGPreflightScreenCaptureAccess() else {
+            errorMessage = "允许录屏后，就能在这里预览并选择屏幕和窗口。"
+            return
+        }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let ownPID = ProcessInfo.processInfo.processIdentifier
+            excluded = content.applications.filter { $0.processID == ownPID }
             let screens = NSScreen.screens
             displays = content.displays.map { d in
                 let name = screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d.displayID }?
@@ -64,17 +70,17 @@ final class CaptureCatalog: ObservableObject {
         } catch {
             displays = []
             windows = []
-            errorMessage = "无法读取可录制的屏幕内容。请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许「双镜」，然后重新打开应用。\n（\(error.localizedDescription)）"
+            errorMessage = "请在系统设置中允许 metal-rec 录屏，然后重新打开应用。"
         }
     }
 
-    static func discoverMicrophones() -> [MicOption] {
+    nonisolated static func discoverMicrophones() -> [MicOption] {
         let session = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
         return session.devices.map { MicOption(id: $0.uniqueID, name: $0.localizedName) }
     }
 
     static func icon(for pid: pid_t) -> NSImage? {
-        NSRunningApplication(processIdentifier: pid)?.icon
+        pid == getpid() ? NSApp.applicationIconImage : NSRunningApplication(processIdentifier: pid)?.icon
     }
 }
 

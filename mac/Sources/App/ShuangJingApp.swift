@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+#if !STUDIO_SHOTS
 @main
 struct ShuangJingApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -8,37 +9,47 @@ struct ShuangJingApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("双镜", id: "main") {
+        Window("metal-rec", id: "main") {
             RootView(model: model)
-                .frame(minWidth: 980, minHeight: 640)
+                .ignoresSafeArea(.container, edges: .top)
+                .frame(minWidth: 1050, minHeight: 660)
                 .onAppear {
                     delegate.openWindow = openWindow
                     delegate.attach(model)
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("新建录制") { model.leaveEditor(for: .record) }
+                Button("新建录制") { model.leaveEditor() }
+                    .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("n", modifiers: [.command])
                 Button("打开视频…") { model.chooseVideo() }
+                    .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("打开工程…") { model.chooseProject() }
+                    .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("o", modifiers: [.command])
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("撤销", action: model.undo)
+                    .keyboardShortcut("z").disabled(model.undoStack.isEmpty || model.showExport)
+                Button("重做", action: model.redo)
+                    .keyboardShortcut("z", modifiers: [.shift, .command]).disabled(model.redoStack.isEmpty || model.showExport)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("保存工程") { model.save() }
                     .keyboardShortcut("s", modifiers: [.command])
-                    .disabled(model.project == nil)
+                    .disabled(model.project == nil || model.showExport)
                 Button("工程另存为…") { model.saveAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(model.project == nil)
+                    .disabled(model.project == nil || model.showExport)
             }
             CommandGroup(after: .importExport) {
                 Button("导出…") { model.beginExport() }
                     .keyboardShortcut("e", modifiers: [.command])
-                    .disabled(model.project == nil)
+                    .disabled(model.project == nil || model.showExport)
                 Divider()
                 Button("停止录制") { model.recorder.stop() }
                     .keyboardShortcut(".", modifiers: [.command, .shift])
@@ -55,6 +66,8 @@ struct ShuangJingApp: App {
     }
 }
 
+#endif
+
 private struct RecordingMenuLabel: View {
     @ObservedObject var recorder: ScreenRecorder
 
@@ -68,7 +81,7 @@ private struct RecordingMenuLabel: View {
                 Image(systemName: "record.circle.fill")
             }
         case .countdown(let n):
-            Text("双镜 \(n)")
+            Text("metal-rec \(n)")
         default:
             Image(systemName: "record.circle")
         }
@@ -88,10 +101,10 @@ private struct RecordingMenu: View {
         case .finishing:
             Text("正在保存录制…")
         default:
-            Text("双镜")
+            Text("metal-rec")
         }
         Divider()
-        Button("显示双镜窗口", action: showWindow)
+        Button("显示主窗口", action: showWindow)
     }
 }
 
@@ -101,22 +114,32 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Theme.ink.ignoresSafeArea()
-            switch model.screen {
-            case .welcome: WelcomeView(model: model)
-            case .record: RecordView(model: model, catalog: model.catalog, recorder: model.recorder)
-            case .editor: EditorView(model: model)
+            Group {
+                switch model.screen {
+                case .record:
+                    if !model.recorder.isActive {
+                        CaptureStudioView(model: model, catalog: model.catalog)
+                    } else {
+                        Button("显示录制控制栏") { model.showRecordingControls() }.buttonStyle(StudioButton())
+                    }
+                case .editor: EditorView(model: model)
+                }
+            }
+            .disabled(model.showExport)
+            .accessibilityHidden(model.showExport)
+            if model.showExport {
+                Color.black.opacity(0.62).ignoresSafeArea()
+                ExportSheet(model: model).transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .animation(.easeOut(duration: 0.16), value: model.showExport)
+        .foregroundStyle(Theme.text)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $model.showExport) { ExportSheet(model: model) }
-        .alert("双镜", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
+        .alert("metal-rec", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("好") { model.alert = nil }
         } message: {
             Text(model.alert ?? "")
         }
-        .onReceive(NotificationCenter.default.publisher(for: .saveProject)) { _ in model.save() }
-        .onReceive(NotificationCenter.default.publisher(for: .exportVideo)) { _ in model.beginExport() }
-        .onReceive(NotificationCenter.default.publisher(for: .newRecording)) { _ in model.leaveEditor(for: .record) }
     }
 }
 
@@ -159,6 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model?.exportPhase == .running {
+            model?.revealWindow?()
+            return .terminateCancel
+        }
         if let model, model.recorder.isActive {
             switch model.recorder.phase {
             case .preparing, .countdown:
@@ -167,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .recording:
                 let prompt = NSAlert()
                 prompt.messageText = "退出前要先停下录制吗？"
-                prompt.informativeText = "停止后会先保存并打开工程。确认内容无误后，你可以再退出双镜。"
+                prompt.informativeText = "停止后会先保存并打开工程。确认内容无误后，你可以再退出 metal-rec。"
                 prompt.addButton(withTitle: "停止并保存")
                 prompt.addButton(withTitle: "继续录制").keyEquivalent = "\u{1b}"
                 if prompt.runModal() == .alertFirstButtonReturn { model.recorder.stop() }

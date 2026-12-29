@@ -146,6 +146,9 @@ private final class Pipeline {
                         try writePreview(image, to: destination)
                     }
                     next += 1
+                    if encoder != nil && (next % 30 == 0 || next == range.upperBound) {
+                        logLine("渲染分段 \(range.lowerBound) \(next - range.lowerBound)/\(timeline.count)")
+                    }
                 }
             } catch { status.fail(error) }
         }
@@ -269,12 +272,13 @@ struct Exporter {
     private static func run(_ options: Options, start: Double) async throws {
         var project = try StudioProject.load(from: options.input)
         if let mode = options.camera { project.cameraMode = mode }
-        let protected = [options.input, project.inputURL, project.traceURL, project.webcamURL].compactMap { $0 }
+        let protected = [options.input, project.inputURL, project.traceURL, project.webcamURL, project.wallpaperURL].compactMap { $0 }
         let output = options.output
         guard !protected.contains(output), options.dump != output,
               !protected.contains(where: { $0 == options.dump }) else {
             throw ExportError("请给输出文件选一个新路径，避免覆盖原素材或工程。")
         }
+        if !project.webcamEnabled { project.webcamURL = nil }
         async let shader = Shader()
         let movie = try await Movie(url: project.inputURL)
         let timeline = try Timeline(project: project, movie: movie, preview: options.preview)

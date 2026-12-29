@@ -4,7 +4,7 @@ enum CameraMode: String, CaseIterable {
     case recordly
     case classic
 
-    var title: String { self == .recordly ? "Recordly 连续跟镜" : "经典点击放大" }
+    var title: String { self == .recordly ? "连续跟镜" : "经典点击放大" }
 }
 
 /// 一段手动聚焦：在 [start, end) 原始时间内把镜头锁定到归一化坐标 (x, y)。
@@ -59,6 +59,10 @@ struct StudioProject: Equatable {
     var zoom: Int = 175
     var padding: Int = 32
     var radius: Int = 20
+    var shadow = 45
+    var canvasAspect: Double = 0
+    var wallpaperURL: URL?
+    var webcamEnabled = true
     var top: String = StudioProject.defaultTop
     var bottom: String = StudioProject.defaultBottom
     var smoothing: Int = 65
@@ -75,6 +79,7 @@ struct StudioProject: Equatable {
 
     static let knownKeys: Set<String> = [
         "input", "trace", "webcam", "start", "end", "speed", "fps", "width", "zoom", "padding",
+        "shadow", "canvasAspect", "wallpaper", "webcamEnabled",
         "radius", "top", "bottom", "smoothing", "cursor", "autoZoom", "cameraMode", "audio", "manual", "captions",
     ]
 
@@ -92,6 +97,8 @@ struct StudioProject: Equatable {
         zoom = Self.clamp(zoom, 100, 400)
         padding = Self.clamp(padding, 0, 8192)
         radius = Self.clamp(radius, 0, 8192)
+        shadow = Self.clamp(shadow, 0, 100)
+        if !(0.25...4).contains(canvasAspect) { canvasAspect = 0 }
         smoothing = Self.clamp(smoothing, 0, 95)
         start = Self.time(start)
         end = Self.time(end)
@@ -165,6 +172,12 @@ struct StudioProject: Equatable {
         p.zoom = int(dict["zoom"]) ?? p.zoom
         p.padding = int(dict["padding"]) ?? p.padding
         p.radius = int(dict["radius"]) ?? p.radius
+        p.shadow = int(dict["shadow"]) ?? p.shadow
+        p.canvasAspect = double(dict["canvasAspect"]) ?? 0
+        p.webcamEnabled = bool(dict["webcamEnabled"]) ?? true
+        if let path = dict["wallpaper"] as? String, !path.isEmpty {
+            p.wallpaperURL = resolve(path, base: baseDirectory)
+        }
         p.top = (dict["top"] as? String) ?? p.top
         p.bottom = (dict["bottom"] as? String) ?? p.bottom
         p.smoothing = int(dict["smoothing"]) ?? p.smoothing
@@ -214,6 +227,10 @@ struct StudioProject: Equatable {
         d["zoom"] = zoom
         d["padding"] = padding
         d["radius"] = radius
+        if shadow != 45 { d["shadow"] = shadow }
+        if canvasAspect > 0 { d["canvasAspect"] = canvasAspect }
+        if let wallpaperURL { d["wallpaper"] = Self.pathString(wallpaperURL, base: base) }
+        if !webcamEnabled { d["webcamEnabled"] = false }
         d["top"] = top
         d["bottom"] = bottom
         d["smoothing"] = smoothing
@@ -306,5 +323,36 @@ extension StudioProject {
         var h = Int((Double(w) * Double(sourceHeight) / Double(sourceWidth)).rounded())
         h -= h % 2
         return (w, max(16, h))
+    }
+}
+
+extension StudioProject {
+    var activeWebcam: URL? { webcamEnabled ? webcamURL : nil }
+
+    func canvasSize(source: CGSize) -> CGSize {
+        guard source.width > 0, source.height > 0 else { return CGSize(width: 16, height: 9) }
+        if canvasAspect == 0 && width == 0 {
+            return CGSize(width: Int(source.width) & ~1, height: Int(source.height) & ~1)
+        }
+        let ratio = canvasAspect > 0 ? canvasAspect : source.width / source.height
+        let outputWidth = width == 0 ? Int(source.width) & ~1 : width
+        let outputHeight = 2 * Int((Double(outputWidth) / ratio / 2).rounded(.toNearestOrEven))
+        return CGSize(width: outputWidth, height: outputHeight)
+    }
+
+    func presetWidths(source: CGSize) -> [Int] {
+        let portrait = canvasAspect == 0 ? source.width < source.height : canvasAspect < 1
+        return portrait ? [0, 1080, 2160] : [0, 1920, 3840]
+    }
+
+    /// 预览和硬件导出共用同一套画布坐标。换成竖屏或方形时保留完整源画面。
+    func videoInset(canvas: CGSize, source: CGSize) -> CGSize {
+        let border = CGFloat(min(padding, Int(min(canvas.width, canvas.height)) / 4))
+        guard canvasAspect > 0, source.width > 0, source.height > 0 else {
+            return CGSize(width: border, height: border)
+        }
+        let scale = min((canvas.width - 2 * border) / source.width, (canvas.height - 2 * border) / source.height)
+        return CGSize(width: (canvas.width - source.width * scale) / 2,
+                      height: (canvas.height - source.height * scale) / 2)
     }
 }
