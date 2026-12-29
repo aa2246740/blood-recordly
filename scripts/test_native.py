@@ -143,19 +143,20 @@ class NativeExportTests(unittest.TestCase):
     def test_encoder_selection_and_multichunk_timing(self):
         project = self.project("chunks", start=0.07, end=7.97, fps=60, width=640, webcam=None)
         count = 474
-        for mode in ("vt", "x264", "auto"):
+        for mode in ("vt", "x264", "balanced", "auto"):
             with self.subTest(mode=mode):
                 target = self.folder / f"chunks-{mode}.mp4"
                 command = [sys.executable, STUDIO, "export", project, target, "--engine", "metal",
                            "--encoder", mode]
                 result = subprocess.run(command, timeout=60, capture_output=True)
-                if mode == "x264" and not self.has_x264:
+                if mode in ("x264", "balanced") and not self.has_x264:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("未包含 x264", result.stderr.decode())
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 parallel = self.has_x264 and mode != "vt"
-                expected = "编码器 x264，共 2 段" if parallel else "编码器 vt，共 1 段"
+                label = "x264-balanced" if mode == "balanced" else "x264"
+                expected = f"编码器 {label}，共 2 段" if parallel else "编码器 vt，共 1 段"
                 self.assertIn(expected, result.stderr.decode())
                 streams = probe(target)
                 self.assertEqual(len(streams), 2)

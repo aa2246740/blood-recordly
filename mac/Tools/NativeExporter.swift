@@ -7,13 +7,17 @@ func logLine(_ text: String) {
 }
 
 private enum EncoderMode: String {
-    case auto, x264, vt
+    case auto, x264, balanced, vt
+
+    var isBalanced: Bool { self == .balanced }
 
     func useMulticore() throws -> Bool {
         #if DUOJING_HAS_X264
         return self != .vt
         #else
-        if self == .x264 { throw ExportError("当前版本未包含 x264，请使用 auto 或 vt") }
+        if self == .x264 || self == .balanced {
+            throw ExportError("当前版本未包含 x264，请使用 auto 或 vt")
+        }
         return false
         #endif
     }
@@ -41,7 +45,7 @@ private struct Options {
             switch name {
             case "--encoder":
                 guard let mode = EncoderMode(rawValue: value) else {
-                    throw ExportError("编码器只能选 auto、x264 或 vt")
+                    throw ExportError("编码器只能选 auto、x264、balanced 或 vt")
                 }
                 encoder = mode
             case "--camera":
@@ -210,14 +214,14 @@ private final class Pipeline {
     }
 }
 
-private func makeEncoders(timeline: Timeline, partitions: Int, multicore: Bool) throws -> [VideoEncoder] {
+private func makeEncoders(timeline: Timeline, partitions: Int, multicore: Bool, balanced: Bool) throws -> [VideoEncoder] {
     #if DUOJING_HAS_X264
     if multicore {
         let cores = ProcessInfo.processInfo.activeProcessorCount
         let threads = partitions > 1 ? max(2, (cores + 4) / partitions) : max(8, cores + 4)
         var encoders: [VideoEncoder] = []
         for _ in 0..<partitions {
-            let encoder = try X264Encoder(timeline: timeline, threads: threads)
+            let encoder = try X264Encoder(timeline: timeline, threads: threads, balanced: balanced)
             if let first = encoders.first,
                !CMFormatDescriptionEqual(first.format, otherFormatDescription: encoder.format) {
                 throw ExportError("分段的 H.264 参数不一致")
@@ -314,8 +318,9 @@ struct Exporter {
             return source
         }
         defer { signals.forEach { $0.cancel() } }
+        let balanced = multicore && options.encoder.isBalanced
         let encoders = options.preview == nil
-            ? try makeEncoders(timeline: timeline, partitions: partitions, multicore: multicore)
+            ? try makeEncoders(timeline: timeline, partitions: partitions, multicore: multicore, balanced: balanced)
             : []
         let prepared = now()
         let sharedShader = try await shader
@@ -329,7 +334,7 @@ struct Exporter {
         let loaded = now()
         let writer = try encoders.first.map { encoder in
             try MovieWriter(destination: temporary, timeline: timeline, audio: audio, status: status,
-                            format: encoder.format, parallel: parallel, fastStart: !multicore)
+                            format: encoder.format, parallel: parallel, fastStart: !multicore || balanced)
         }
         let initialized = now()
         for (pipeline, source) in zip(pipelines, readers) {
@@ -347,7 +352,8 @@ struct Exporter {
         timings["pipeline"] = finish - initialized
         timings["finish"] = now() - finish
         if options.preview == nil {
-            logLine("编码器 \(multicore ? "x264" : "vt")，共 \(partitions) 段。")
+            let label = multicore ? (balanced ? "x264-balanced" : "x264") : "vt"
+            logLine("编码器 \(label)，共 \(partitions) 段。")
         }
         if let dump = options.dump { try dumpTrack(frames, timeline: timeline, url: dump) }
         guard rename(temporary.path, output.path) == 0 else { throw ExportError("无法替换输出文件") }

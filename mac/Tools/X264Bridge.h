@@ -23,7 +23,7 @@ typedef struct {
     bool keyframe;
 } DJPacket;
 
-DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, DJParameterSets *headers);
+DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, bool balanced, DJParameterSets *headers);
 void DJCloseEncoder(DJEncoder *encoder);
 bool DJHasDelayedFrames(DJEncoder *encoder);
 

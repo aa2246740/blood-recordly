@@ -29,12 +29,13 @@ static bool readHeaders(DJEncoder *encoder, DJParameterSets *headers) {
     return headers->sps && headers->pps;
 }
 
-DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, DJParameterSets *headers) {
+DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, bool balanced, DJParameterSets *headers) {
     if (!headers || width < 2 || height < 2 || fps < 1) {
         return NULL;
     }
     x264_param_t settings;
-    if (x264_param_default_preset(&settings, "ultrafast", NULL) < 0) {
+    const char *preset = balanced ? "superfast" : "ultrafast";
+    if (x264_param_default_preset(&settings, preset, NULL) < 0) {
         return NULL;
     }
     settings.i_width = width;
@@ -58,10 +59,10 @@ DJEncoder *DJOpenEncoder(int width, int height, int fps, int threads, DJParamete
     settings.rc.i_rc_method = X264_RC_CRF;
     settings.rc.f_rf_constant = 20;
     // A flatter rate curve keeps fine static glyphs sharp without raising
-    // the bitrate of every moving frame. CAVLC favors export throughput.
+    // the bitrate of every moving frame.
     settings.rc.f_qcompress = 0.50f;
-    settings.b_cabac = 0;
-    settings.analyse.i_subpel_refine = 0;
+    settings.b_cabac = balanced ? 1 : 0;
+    settings.analyse.i_subpel_refine = balanced ? 1 : 0;
     // H.264 Table E-3 through E-5 assign code 1 to ITU-R BT.709.
     settings.vui.i_colorprim = 1;
     settings.vui.i_transfer = 1;

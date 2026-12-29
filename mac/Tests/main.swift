@@ -189,6 +189,9 @@ func testCLIArguments() throws {
     Check.eq("硬件引擎直接导出",
              cli.exportArguments(script: script, project: project, output: mp4, engine: .metal),
              ["export", project.path, mp4.path])
+    Check.eq("指定均衡压缩编码",
+             cli.exportArguments(script: nil, project: project, output: mp4, engine: .metal, encoder: .balanced),
+             ["export", project.path, mp4.path, "--encoder", "balanced"])
     Check.eq("指定省电硬件编码",
              cli.exportArguments(script: nil, project: project, output: mp4, engine: .metal, encoder: .vt),
              ["export", project.path, mp4.path, "--encoder", "vt"])

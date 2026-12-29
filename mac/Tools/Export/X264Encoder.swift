@@ -8,11 +8,11 @@ final class X264Encoder: VideoEncoder {
     private let handle: OpaquePointer
     private let fps: Int32
 
-    init(timeline: Timeline, threads: Int) throws {
+    init(timeline: Timeline, threads: Int, balanced: Bool = false) throws {
         fps = Int32(timeline.project.fps)
         var headers = DJParameterSets()
         guard let handle = DJOpenEncoder(Int32(timeline.width), Int32(timeline.height),
-                                         fps, Int32(threads), &headers) else {
+                                         fps, Int32(threads), balanced, &headers) else {
             throw ExportError("无法启动 x264 多核编码")
         }
         self.handle = handle

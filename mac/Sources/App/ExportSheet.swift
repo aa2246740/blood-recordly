@@ -36,7 +36,7 @@ struct ExportSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .disabled(isRunning)
-                    Text("极速多核导出最快；需要网页边下边播或更省电可选低功耗硬件。")
+                    Text("极速多核最快；均衡压缩体积减半且支持边下边播；省电硬件功耗最低。")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 #else

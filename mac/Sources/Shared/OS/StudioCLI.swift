@@ -22,10 +22,14 @@ enum RenderEngine: String, CaseIterable, Identifiable, Codable {
 }
 
 enum EncoderProfile: String, CaseIterable {
-    case auto, vt
+    case auto, balanced, vt
 
     var title: String {
-        self == .auto ? "极速多核（默认）" : "低功耗硬件（省电）"
+        switch self {
+        case .auto: return "极速多核"
+        case .balanced: return "均衡压缩"
+        case .vt: return "省电硬件"
+        }
     }
 }
 

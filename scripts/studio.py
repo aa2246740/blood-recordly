@@ -816,7 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--time", required=True, type=float)
     for command in (ex, pv):
         command.add_argument("--camera", choices=("recordly", "classic"), help="硬件引擎的运镜模式")
-    ex.add_argument("--encoder", choices=("auto", "x264", "vt"), help="MP4 编码方式，自动、多核或省电硬编")
+    ex.add_argument("--encoder", choices=("auto", "x264", "balanced", "vt"), help="MP4 编码方式，自动、极速多核、均衡压缩或省电硬编")
     ex.add_argument("--dump-camera", help="将硬件引擎的逐帧运镜数据写入 JSON")
     return p
 
