@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -50,7 +51,17 @@ final class AppModel: ObservableObject {
 
     let recorder = ScreenRecorder()
     let catalog = CaptureCatalog()
+    /// 菜单栏与录制结束回调共用同一入口，即使主窗口已关闭也能打开。
+    var revealWindow: (() -> Void)?
     private var exporter: ProcessRunner?
+    private var recorderObservation: AnyCancellable?
+
+    init() {
+        // 菜单和窗口直接读取录制器的当前状态，无需维护第二份标记。
+        recorderObservation = recorder.$phase.dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
 
     private var previewTask: Task<Void, Never>?
     private var previewToken = 0
@@ -324,6 +335,7 @@ final class AppModel: ObservableObject {
     func cancelExport() { exporter?.cancel() }
 
     func acceptRecording(_ result: RecordingResult) {
+        revealWindow?()
         guard openProject(result.projectURL) else { return }
         status = "录制完成 · \(TimeFormat.short(result.duration)) · \(result.clickCount) 次点击"
     }

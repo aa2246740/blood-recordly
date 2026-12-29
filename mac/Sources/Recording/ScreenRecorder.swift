@@ -6,25 +6,11 @@ import ScreenCaptureKit
 /// 同时用一个轻量输出记录首帧时间，作为鼠标轨迹的 0 点。
 @MainActor
 final class ScreenRecorder: NSObject, ObservableObject {
-    enum Phase: Equatable {
-        case idle
-        case preparing
-        case countdown(Int)
-        case recording
-        case finishing
-        case failed(String)
-    }
-
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: RecordingPhase = .idle
     @Published private(set) var startedAt: Date?
     @Published private(set) var lastResult: RecordingResult?
 
-    var isActive: Bool {
-        switch phase {
-        case .preparing, .countdown, .recording, .finishing: return true
-        default: return false
-        }
-    }
+    var isActive: Bool { phase.isActive }
     var isRecording: Bool { phase == .recording }
 
     private var stream: SCStream?
