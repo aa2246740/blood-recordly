@@ -4,7 +4,7 @@ struct RecordView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var catalog: CaptureCatalog
     @ObservedObject var recorder: ScreenRecorder
-    @ObservedObject private var form = RecordForm()
+    @StateObject private var form = RecordForm()
 
     private var mode: Int { form.mode }
     private var displayID: CGDirectDisplayID? { form.displayID }
@@ -28,7 +28,7 @@ struct RecordView: View {
         }
         .background(Theme.ink)
         .foregroundStyle(Theme.text)
-        .task { await catalog.reload() }
+        .task { if !recorder.isActive { await catalog.reload() } }
         .onChange(of: catalog.displays.map(\.id)) { _, ids in
             if form.displayID == nil { form.displayID = ids.first }
         }
@@ -184,8 +184,12 @@ struct RecordView: View {
                     .frame(width: 180)
             case .recording:
                 Circle().fill(Theme.bad).frame(width: 18, height: 18)
-                Text(elapsed).font(.system(size: 42, weight: .semibold, design: .monospaced))
+                if let start = recorder.startedAt {
+                    Text(start, style: .timer).font(.system(size: 42, weight: .semibold, design: .monospaced))
+                }
                 Text("正在录制屏幕、声音与光标轨迹").foregroundStyle(Theme.muted)
+                Text("关掉窗口后仍会录制。要停止，请点菜单栏的录制图标。")
+                    .font(.callout).foregroundStyle(Theme.muted)
                 DuoButton(title: "停止", systemImage: "stop.fill", prominent: true, tint: Theme.bad) { recorder.stop() }
                     .frame(width: 180)
             case .preparing, .finishing:
@@ -198,12 +202,6 @@ struct RecordView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var elapsed: String {
-        guard let start = recorder.startedAt else { return "00:00" }
-        let s = max(0, Date().timeIntervalSince(start))
-        return String(format: "%02d:%02d", Int(s) / 60, Int(s) % 60)
     }
 
     private var selectedDisplay: CaptureCatalog.DisplayOption? {
@@ -253,6 +251,7 @@ struct RecordView: View {
             case .success(let rec):
                 model.acceptRecording(rec)
             case .failure(let error):
+                model.revealWindow?()
                 model.alert = error.localizedDescription
             }
         }

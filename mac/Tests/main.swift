@@ -14,6 +14,16 @@ enum Check {
     }
 }
 
+func testRecordingPhase() {
+    print("关闭主窗口时保护录制")
+    Check.truth("空闲时可退出", !RecordingPhase.idle.isActive)
+    Check.truth("准备期间保留控制入口", RecordingPhase.preparing.isActive)
+    Check.truth("倒计时期间保留取消入口", RecordingPhase.countdown(3).isActive)
+    Check.truth("录制中关窗仍能停止", RecordingPhase.recording.isActive)
+    Check.truth("写入文件时阻止退出", RecordingPhase.finishing.isActive)
+    Check.truth("录制失败后解除退出保护", !RecordingPhase.failed("测试错误").isActive)
+}
+
 func testProjectRoundTrip() throws {
     print("工程读写")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sj-test-\(UUID().uuidString)", isDirectory: true)
@@ -252,6 +262,7 @@ func testColorsAndTime() {
 }
 
 do {
+    testRecordingPhase()
     try testProjectRoundTrip()
     try testProjectLimits()
     try testTrace()
