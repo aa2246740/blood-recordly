@@ -31,6 +31,8 @@ FULL_CLICKS = 10_000
 QUICK_CLICKS = 2_000
 FULL_ROUNDS = 10
 QUICK_ROUNDS = 2
+FULL_CALLS = 200
+QUICK_CALLS = 3
 SAMPLE_N = 10
 
 
@@ -164,16 +166,14 @@ def _call(fn, clicks, reserved, out, duration: int) -> int:
     )
 
 
-def _time_batch(fn, clicks, reserved, out, duration: int, repeats: int) -> Tuple[List[int], int]:
-    """预分配缓冲上重复调用。返回每次调用的纳秒与最后一次返回值。"""
+def _time_batch(fn, clicks, reserved, out, duration: int, repeats: int) -> Tuple[int, int]:
+    """预分配缓冲上连续调用 repeats 次。返回整段纳秒与最后一次返回值。"""
     stamp = time.perf_counter_ns
-    samples = [0] * repeats
+    t0 = stamp()
     rc = 0
-    for i in range(repeats):
-        t0 = stamp()
+    for _ in range(repeats):
         rc = _call(fn, clicks, reserved, out, duration)
-        samples[i] = stamp() - t0
-    return samples, rc
+    return stamp() - t0, rc
 
 
 def _checksum(values: Sequence[int], n: int) -> str:
@@ -188,6 +188,7 @@ def main() -> int:
 
     n_clicks = QUICK_CLICKS if args.quick else FULL_CLICKS
     rounds = QUICK_ROUNDS if args.quick else FULL_ROUNDS
+    calls = QUICK_CALLS if args.quick else FULL_CALLS
     duration = 86_400_000
     clicks = _buf(_clicks(n_clicks, duration))
     reserved_vals = _reserved(duration)
@@ -207,22 +208,22 @@ def main() -> int:
     if digest != _checksum(out_r, rc_r * 4):
         raise ZoomBenchError("两引擎输出校验和不一致")
 
-    # 预热不计时：同样的缓冲、同样的调用次数。
-    _time_batch(blood, clicks, reserved, out_b, duration, 3)
-    _time_batch(rust, clicks, reserved, out_r, duration, 3)
+    # 预热不计时：同样的缓冲与聚合调用次数。
+    _time_batch(blood, clicks, reserved, out_b, duration, calls)
+    _time_batch(rust, clicks, reserved, out_r, duration, calls)
 
-    blood_ns: List[int] = []
-    rust_ns: List[int] = []
+    blood_ns: List[float] = []
+    rust_ns: List[float] = []
     for ridx in range(rounds):
         order = (blood, rust) if ridx % 2 == 0 else (rust, blood)
         buckets = (blood_ns, rust_ns) if ridx % 2 == 0 else (rust_ns, blood_ns)
         outs = (out_b, out_r) if ridx % 2 == 0 else (out_r, out_b)
         for fn, sink, dest in zip(order, buckets, outs):
             gc.collect()
-            samples, rc = _time_batch(fn, clicks, reserved, dest, duration, 1)
+            total_ns, rc = _time_batch(fn, clicks, reserved, dest, duration, calls)
             if rc != rc_b:
                 raise ZoomBenchError(f"计时轮返回组数变化：{rc}")
-            sink.extend(samples)
+            sink.append(total_ns / calls)
     if _checksum(out_b, rc_b * 4) != digest or _checksum(out_r, rc_r * 4) != digest:
         raise ZoomBenchError("计时后输出被改写")
 
@@ -232,6 +233,7 @@ def main() -> int:
         "reserved_spans": len(reserved_vals) // 2,
         "regions": rc_b,
         "rounds": rounds,
+        "calls_per_round": calls,
         "checksum": digest,
         "blood_ns": blood_ns[:SAMPLE_N],
         "rust_ns": rust_ns[:SAMPLE_N],

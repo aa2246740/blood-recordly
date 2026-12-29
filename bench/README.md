@@ -62,11 +62,11 @@ python3 bench/run.py --only e2e            # 仅跑 scripts/studio.py export 端
 不进入 `bench/run.py`。在仓库根目录执行：
 
 ```bash
-python3 bench/zoom_bench.py          # 10 轮 AB/BA，每轮两引擎各调用一次 suggest_zooms
-python3 bench/zoom_bench.py --quick  # 本地烟雾：2 轮、较小点击集
+python3 bench/zoom_bench.py          # 10 轮 AB/BA；每轮连续调用 200 次后除以 200
+python3 bench/zoom_bench.py --quick  # 本地烟雾：2 轮、每轮 3 次、较小点击集
 ```
 
-计时循环内只调用两份 `.build/{blood,rust}.dylib` 导出的 `suggest_zooms`。输入为确定性、已排序的间歇点击（默认 10,000 次）与约 60 段手动保留区间（毫秒）。计时外核对返回组数、区间不相交、不与手动区间重叠，以及两引擎输出一致。结果写入 `.build/zoom-summary.json`（体积小于 1KB）并打印同一份摘要：每次调用的原始耗时样本、中位数、输入/输出计数与校验和。
+计时循环内只调用两份 `.build/{blood,rust}.dylib` 导出的 `suggest_zooms`。单次调用在微秒量级，因此每轮连续调用多次（完整模式 200 次，`--quick` 为 3 次），用整轮总时间除以调用次数得到 ns/call，而不是为每次调用单独打点。输入为确定性、已排序的间歇点击（默认 10,000 次）与约 60 段手动保留区间（毫秒）。计时外核对返回组数、区间不相交、不与手动区间重叠，以及两引擎输出一致。结果写入 `.build/zoom-summary.json`（体积小于 1KB）并打印同一份摘要：`calls_per_round`、最多 10 个 ns/call 样本、中位数、输入/输出计数与校验和。
 
 ## 输出产物
 
@@ -75,4 +75,4 @@ python3 bench/zoom_bench.py --quick  # 本地烟雾：2 轮、较小点击集
 - `.build/bench.json`：完整基准报告，包含精确 Git SHA / 分支 / `dirty` 状态、硬件与系统信息、Blood/Rust/ffmpeg 版本、动态库 SHA-256、全部原始轮次与逐帧耗时、完整统计量、校验和及明细。
 - `.build/bench-summary.json`：精简脱敏摘要（体积控制在 `<= 4KB`，不含本机绝对路径与私有信息），包含三类负载每轮原始耗时、中位数、`p95`、速度比、校验和与通过计数，便于直接附带在云端验收结论中。
 - `.build/bench_e2e/`：端到端基准生成的合成源视频、`trace.csv`、`project.json` 与最后一轮成片。
-- `.build/zoom-summary.json`：`zoom_bench.py` 的精简摘要（小于 1KB），含每次调用的纳秒样本、中位数、输入/输出计数与校验和。
+- `.build/zoom-summary.json`：`zoom_bench.py` 的精简摘要（小于 1KB），含 `calls_per_round`、按整轮总时间摊到每次调用的纳秒样本、中位数、输入/输出计数与校验和。
