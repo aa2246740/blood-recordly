@@ -6,10 +6,24 @@ func logLine(_ text: String) {
     FileHandle.standardError.write(Data((text + "\n").utf8))
 }
 
+private enum EncoderMode: String {
+    case auto, x264, vt
+
+    func useMulticore() throws -> Bool {
+        #if DUOJING_HAS_X264
+        return self != .vt
+        #else
+        if self == .x264 { throw ExportError("当前版本未包含 x264，请使用 auto 或 vt") }
+        return false
+        #endif
+    }
+}
+
 private struct Options {
     let input: URL
     let output: URL
     var camera: CameraMode?
+    var encoder: EncoderMode = .auto
     var preview: Double?
     var cutout: Int32?
     var dump: URL?
@@ -25,6 +39,11 @@ private struct Options {
         while let name = remaining.popFirst() {
             guard let value = remaining.popFirst() else { throw ExportError("\(name) 缺少参数") }
             switch name {
+            case "--encoder":
+                guard let mode = EncoderMode(rawValue: value) else {
+                    throw ExportError("编码器只能选 auto、x264 或 vt")
+                }
+                encoder = mode
             case "--camera":
                 guard let mode = CameraMode(rawValue: value) else { throw ExportError("运镜模式无效") }
                 camera = mode
@@ -66,7 +85,7 @@ private func writePreview(_ pixel: CVPixelBuffer, to url: URL) throws {
 
 /// Only the serial decode queue touches readers. The submission queue owns
 /// Vision, caption caches and Metal encoding. The delivery queue owns the
-/// reorder buffer and all VideoToolbox submissions.
+/// reorder buffer and the encoder for one contiguous range of global indices.
 private final class Pipeline {
     private let decode = DispatchQueue(label: "shuangjing.decode", qos: .userInitiated)
     private let submit = DispatchQueue(label: "shuangjing.metal", qos: .userInitiated)
@@ -79,7 +98,11 @@ private final class Pipeline {
     private let timeline: Timeline
     private let frames: [CameraFrameC]
     private let compositor: Compositor
-    private let encoder: Encoder?
+    private let encoder: VideoEncoder?
+    private let range: Range<Int>
+    private let done = DispatchGroup()
+    private var encodeTime = 0.0
+    private var drainTime = 0.0
     private let destination: URL
     private var ready: [Int: CVPixelBuffer] = [:]
     private var next: Int
@@ -87,18 +110,20 @@ private final class Pipeline {
     private var gpuTime = 0.0
     private var submitTime = 0.0
 
-    init(timeline: Timeline, frames: [CameraFrameC], compositor: Compositor,
-         encoder: Encoder?, destination: URL, status: PipelineStatus) {
+    init(timeline: Timeline, frames: [CameraFrameC], range: Range<Int>, compositor: Compositor,
+         encoder: VideoEncoder?, destination: URL, status: PipelineStatus) {
+        self.range = range
         self.timeline = timeline
         self.frames = frames
         self.compositor = compositor
         self.encoder = encoder
         self.destination = destination
         self.status = status
-        next = timeline.first
+        next = range.lowerBound
     }
 
-    private func complete(_ result: Result<CVPixelBuffer, Error>, index: Int, seconds: Double) {
+    private func complete(_ result: Result<CVPixelBuffer, Error>, index: Int, seconds: Double,
+                          writer: MovieWriter?) {
         deliver.async { [self] in
             defer {
                 active.signal()
@@ -109,8 +134,10 @@ private final class Pipeline {
                 try status.check()
                 ready[index] = try result.get()
                 while let image = ready.removeValue(forKey: next) {
-                    if let encoder {
-                        try encoder.encode(image, index: next)
+                    if let encoder, let writer {
+                        let begin = now()
+                        try encoder.encode(image, index: next, to: writer)
+                        encodeTime += now() - begin
                     } else {
                         try writePreview(image, to: destination)
                     }
@@ -120,7 +147,7 @@ private final class Pipeline {
         }
     }
 
-    private func schedule(_ source: CVPixelBuffer, webcam: CVPixelBuffer?, index: Int) {
+    private func schedule(_ source: CVPixelBuffer, webcam: CVPixelBuffer?, index: Int, writer: MovieWriter?) {
         group.enter()
         submit.async { [self] in
             active.wait()
@@ -131,21 +158,21 @@ private final class Pipeline {
                 try status.check()
                 try compositor.submit(index: index, frame: frames[index], source: source,
                                       webcam: webcam) { [self] result, duration in
-                    complete(result, index: index, seconds: duration)
+                    complete(result, index: index, seconds: duration, writer: writer)
                 }
             } catch {
-                complete(.failure(error), index: index, seconds: 0)
+                complete(.failure(error), index: index, seconds: 0, writer: writer)
             }
         }
     }
 
-    func run(source: VideoReader, webcam: VideoReader?) throws -> [String: Double] {
-        let start = now()
+    func start(source: VideoReader, webcam: VideoReader?, writer: MovieWriter?) {
+        done.enter()
         group.enter()
         decode.async { [self] in
             defer { group.leave() }
             do {
-                for index in timeline.first...timeline.last {
+                for index in range {
                     try status.check()
                     try autoreleasepool {
                         let begin = now()
@@ -156,21 +183,64 @@ private final class Pipeline {
                         // After taking a slot we must always hand it to submit,
                         // including when a cancellation arrives mid-decode.
                         decoded.wait()
-                        schedule(image, webcam: corner, index: index)
+                        schedule(image, webcam: corner, index: index, writer: writer)
                     }
                 }
             } catch { status.fail(error) }
         }
-        group.wait()
+        group.notify(queue: deliver) { [self] in
+            defer { done.leave() }
+            do {
+                try status.check()
+                guard next == range.upperBound else { throw ExportError("视频帧不完整") }
+                if let encoder, let writer {
+                    let begin = now()
+                    try encoder.drain(to: writer)
+                    drainTime = now() - begin
+                }
+            } catch { status.fail(error) }
+        }
+    }
+
+    func wait() -> [String: Double] {
+        done.wait()
         submit.sync {}
-        let finish = now()
-        try encoder?.finish()
-        try status.check()
-        guard next == timeline.last + 1 else { throw ExportError("视频帧不完整") }
-        return ["pipeline": finish - start, "decode": decodeTime, "submit": submitTime,
-                "gpu": gpuTime, "encode": encoder?.encodeSeconds ?? 0,
-                "append": encoder?.appendSeconds ?? 0, "drain": encoder?.drainSeconds ?? 0,
-                "finish": now() - finish]
+        return ["decode": decodeTime, "submit": submitTime, "gpu": gpuTime,
+                "encode": encodeTime, "drain": drainTime]
+    }
+}
+
+private func makeEncoders(timeline: Timeline, partitions: Int, multicore: Bool) throws -> [VideoEncoder] {
+    #if DUOJING_HAS_X264
+    if multicore {
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let threads = partitions > 1 ? max(2, (cores + 4) / partitions) : max(8, cores + 4)
+        var encoders: [VideoEncoder] = []
+        for _ in 0..<partitions {
+            let encoder = try X264Encoder(timeline: timeline, threads: threads)
+            if let first = encoders.first,
+               !CMFormatDescriptionEqual(first.format, otherFormatDescription: encoder.format) {
+                throw ExportError("分段的 H.264 参数不一致")
+            }
+            encoders.append(encoder)
+        }
+        return encoders
+    }
+    #endif
+    return [try VTEncoder(timeline: timeline)]
+}
+
+private func openReaders(movie: Movie, timeline: Timeline, ranges: [Range<Int>]) async throws -> [VideoReader] {
+    try await withThrowingTaskGroup(of: (Int, VideoReader).self) { group in
+        for range in ranges {
+            group.addTask {
+                let time = timeline.sourceTime(range.lowerBound)
+                return (range.lowerBound, try VideoReader(movie: movie, start: time))
+            }
+        }
+        var readers: [(Int, VideoReader)] = []
+        for try await entry in group { readers.append(entry) }
+        return readers.sorted { $0.0 < $1.0 }.map { $0.1 }
     }
 }
 
@@ -209,8 +279,14 @@ struct Exporter {
         let frames = try CameraTrack.plan(project: project, trace: samples, end: timeline.end,
                                           count: options.dump == nil ? timeline.last + 1 : timeline.count)
         let planTime = now() - planStart
+        let multicore = try options.preview == nil && options.encoder.useMulticore()
+        let parallel = multicore && project.webcamURL == nil && options.cutout == nil && timeline.count >= 360
+        // Two readers had the best end-to-end throughput on M1. Each extra
+        // seek also decodes the preceding keyframe and preroll.
+        let partitions = parallel ? 2 : 1
+        let ranges = timeline.partitions(count: partitions)
+        async let sources = openReaders(movie: movie, timeline: timeline, ranges: ranges)
         let first = timeline.sourceTime(timeline.first)
-        let source = try VideoReader(movie: movie, start: first)
         var webcam: VideoReader?
         if let url = project.webcamURL {
             webcam = try await VideoReader(movie: Movie(url: url), start: first)
@@ -238,15 +314,47 @@ struct Exporter {
             return source
         }
         defer { signals.forEach { $0.cancel() } }
-        let compositor = try await Compositor(shader: shader, timeline: timeline, cutout: options.cutout)
-        let encoder = options.preview == nil ? try Encoder(destination: temporary, timeline: timeline,
-                                                            audio: audio, status: status) : nil
-        let pipeline = Pipeline(timeline: timeline, frames: frames, compositor: compositor,
-                                encoder: encoder, destination: temporary, status: status)
+        let encoders = options.preview == nil
+            ? try makeEncoders(timeline: timeline, partitions: partitions, multicore: multicore)
+            : []
+        let prepared = now()
+        let sharedShader = try await shader
+        let pipelines = try ranges.enumerated().map { index, range in
+            let compositor = try Compositor(shader: sharedShader, timeline: timeline, cutout: options.cutout)
+            return Pipeline(timeline: timeline, frames: frames, range: range, compositor: compositor,
+                            encoder: encoders.isEmpty ? nil : encoders[index], destination: temporary, status: status)
+        }
+        let composed = now()
+        let readers = try await sources
+        let loaded = now()
+        let writer = try encoders.first.map { encoder in
+            try MovieWriter(destination: temporary, timeline: timeline, audio: audio, status: status,
+                            format: encoder.format, parallel: parallel, fastStart: !multicore)
+        }
         let initialized = now()
-        var timings = try pipeline.run(source: source, webcam: webcam)
+        for (pipeline, source) in zip(pipelines, readers) {
+            pipeline.start(source: source, webcam: webcam, writer: writer)
+        }
+        // Per-stage counters sum work across partitions. Pipeline is elapsed wall time.
+        var timings: [String: Double] = [:]
+        for pipeline in pipelines {
+            for (key, duration) in pipeline.wait() { timings[key, default: 0] += duration }
+        }
+        let finish = now()
+        try writer?.finish()
+        try status.check()
+        timings["append"] = writer?.appendSeconds ?? 0
+        timings["pipeline"] = finish - initialized
+        timings["finish"] = now() - finish
+        if options.preview == nil {
+            logLine("编码器 \(multicore ? "x264" : "vt")，共 \(partitions) 段。")
+        }
         if let dump = options.dump { try dumpTrack(frames, timeline: timeline, url: dump) }
         guard rename(temporary.path, output.path) == 0 else { throw ExportError("无法替换输出文件") }
+        timings["prepare"] = prepared - start
+        timings["metalSetup"] = composed - prepared
+        timings["readerWait"] = loaded - composed
+        timings["writerSetup"] = initialized - loaded
         timings["init"] = initialized - start
         timings["plan"] = planTime
         timings["total"] = now() - start

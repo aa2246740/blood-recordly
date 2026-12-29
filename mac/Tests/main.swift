@@ -189,6 +189,12 @@ func testCLIArguments() throws {
     Check.eq("硬件引擎直接导出",
              cli.exportArguments(script: script, project: project, output: mp4, engine: .metal),
              ["export", project.path, mp4.path])
+    Check.eq("指定省电硬件编码",
+             cli.exportArguments(script: nil, project: project, output: mp4, engine: .metal, encoder: .vt),
+             ["export", project.path, mp4.path, "--encoder", "vt"])
+    Check.eq("兼容引擎不传多核参数",
+             cli.exportArguments(script: script, project: project, output: mp4, engine: .rust, encoder: .vt),
+             [script.path, "export", project.path, mp4.path, "--engine", "rust"])
     Check.eq("硬件引擎直接预览",
              cli.previewArguments(script: script, project: project, output: png, engine: .metal, time: 1.25),
              ["preview", project.path, png.path, "--time", "1.25"])

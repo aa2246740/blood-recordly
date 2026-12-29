@@ -14,10 +14,18 @@ enum RenderEngine: String, CaseIterable, Identifiable, Codable {
     }
     var detail: String {
         switch self {
-        case .metal: return "Rust 运镜 + Metal + VideoToolbox"
+        case .metal: return "Rust 运镜 + Metal 合成"
         case .blood: return "Blood 语言原生引擎"
         case .rust: return "Rust 原生引擎"
         }
+    }
+}
+
+enum EncoderProfile: String, CaseIterable {
+    case auto, vt
+
+    var title: String {
+        self == .auto ? "极速多核（默认）" : "低功耗硬件（省电）"
     }
 }
 
@@ -83,10 +91,12 @@ struct StudioCLI {
         return [script.path] + args + ["--engine", engine.rawValue]
     }
 
-    func exportArguments(script: URL?, project: URL, output: URL, engine: RenderEngine, cutout: Bool = false) -> [String] {
+    func exportArguments(script: URL?, project: URL, output: URL, engine: RenderEngine,
+                         cutout: Bool = false, encoder: EncoderProfile = .auto) -> [String] {
         let args = ["export", project.path, output.path]
         let command = arguments(args, engine: engine, script: script)
-        return command + (cutout ? ["--cutout", "ane"] : [])
+        let profile = engine == .metal && encoder != .auto ? ["--encoder", encoder.rawValue] : []
+        return command + profile + (cutout ? ["--cutout", "ane"] : [])
     }
 
     func previewArguments(script: URL?, project: URL, output: URL, engine: RenderEngine, time: Double) -> [String] {
@@ -114,7 +124,7 @@ struct StudioCLI {
 
     /// 导出成片。progress 收到 CLI stderr 的每一行。
     func export(project: StudioProject, to destination: URL, engine: RenderEngine, runner: ProcessRunner, cutout: Bool = false,
-                onLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessRunner.Result {
+                encoder: EncoderProfile = .auto, onLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessRunner.Result {
         let dir = try Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let proj = try Self.writeTemporaryProject(project, in: dir)
@@ -129,7 +139,8 @@ struct StudioCLI {
             try? fm.removeItem(at: temp)
             try? fm.removeItem(at: temp.appendingPathExtension("part").appendingPathExtension(ext))
         }
-        let arguments = exportArguments(script: script, project: proj, output: temp, engine: selected, cutout: cutout)
+        let arguments = exportArguments(script: script, project: proj, output: temp, engine: selected,
+                                        cutout: cutout, encoder: encoder)
         let result = try await runner.run(executable, arguments: arguments, cwd: root, onLine: onLine)
         if result.cancelled { throw CancellationError() }
         guard result.status == 0, let size = (try? fm.attributesOfItem(atPath: temp.path))?[.size] as? NSNumber, size.intValue > 0 else {

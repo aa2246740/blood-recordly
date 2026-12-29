@@ -128,10 +128,13 @@ private final class Captions {
 final class Shader {
     let device: MTLDevice
     let pipeline: MTLComputePipelineState
+    let queue: MTLCommandQueue
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw ExportError("找不到 Metal 设备") }
         self.device = device
+        guard let queue = device.makeCommandQueue() else { throw ExportError("无法建立 Metal 合成队列") }
+        self.queue = queue
         let directory = Bundle.main.executableURL!.deletingLastPathComponent()
         let source = try String(contentsOf: directory.appendingPathComponent("Compose.metal"), encoding: .utf8)
         let system = ProcessInfo.processInfo
@@ -200,7 +203,6 @@ private final class Surfaces {
 
 final class Compositor {
     private let shader: Shader
-    private let queue: MTLCommandQueue
     private let cache: CVMetalTextureCache
     private let captions = Captions()
     private let mask: PersonMask?
@@ -213,13 +215,11 @@ final class Compositor {
         self.timeline = timeline
         var cache: CVMetalTextureCache?
         let device = shader.device
-        guard let queue = device.makeCommandQueue(),
-              CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == 0, let cache,
+        guard CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == 0, let cache,
               let placeholder = device.makeTexture(descriptor: .texture2DDescriptor(
                   pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)) else {
             throw ExportError("无法建立 Metal 合成队列")
         }
-        self.queue = queue
         self.cache = cache
         self.placeholder = placeholder
         pool = try OutputPool(timeline: timeline)
@@ -265,7 +265,7 @@ final class Compositor {
             params.caption = Rect(Float(left), Float(top), Float(layer.width), Float(layer.height))
             textures.append(layer)
         }
-        guard let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
+        guard let command = shader.queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
             throw ExportError("无法创建 Metal 命令缓冲区")
         }
         encoder.setComputePipelineState(shader.pipeline)

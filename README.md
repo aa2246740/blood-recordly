@@ -10,7 +10,7 @@
 
 选择「极速硬件」后，在光标设置里选「Recordly 连续跟镜」或「经典点击放大」。连续跟镜会提前推进，短时间内连续点击时保持放大，鼠标离开画面中心的安全区后镜头才跟进。经典模式在点击后放大，镜头停在点击位置。手动焦点始终优先。
 
-原生导出器直接调用 Rust 运镜、Metal 合成和 VideoToolbox 硬件编码。安装好的应用无需 Python 或 FFmpeg 即可预览、导出 MP4。GIF 使用 Rust 兼容引擎，仍需 Python 和 FFmpeg。
+原生导出器用 Rust 规划运镜，用 Metal 合成画面。导出 MP4 时，想尽快拿到成片可选「极速多核」，用电池时可选「低功耗硬件」。两者都无需 Python 或 FFmpeg。GIF 使用 Rust 兼容引擎，仍需 Python 和 FFmpeg。
 
 ## Blood 和 Rust 兼容引擎的 M1 MacBook Air 实测
 
@@ -37,12 +37,13 @@ Apple M5 Pro (Virtual) · macOS 26.6.2 · Blood 0.0.26 · Rust 1.101.0
 
 ## 在 Mac 上使用
 
-需要 Apple 芯片、macOS 15 或更高版本、Xcode 命令行工具、Python 3.9 或更高版本，以及能运行的 FFmpeg 和 ffprobe。以下命令从仓库根目录执行。
+需要 Apple 芯片、macOS 15 或更高版本和 Xcode 命令行工具。构建时检测到 x264 静态库就会启用多核编码，缺少时使用 VideoToolbox。完整测试和兼容引擎还需要 Python 3.9 或更高版本、FFmpeg 和 ffprobe。以下命令从仓库根目录执行。
 
 `make setup` 会优先使用已经安装的 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 和 [Rust 1.101.0](https://www.rust-lang.org/)。缺少指定版本时，它会将工具链下载到项目下的 `.build/tools/`，不会修改你的全局默认版本。
 
 ```sh
 # 缺少 FFmpeg 时先执行 brew install ffmpeg
+# 如需多核编码，可在构建前执行 brew install x264
 make setup
 make app
 open .build/双镜.app

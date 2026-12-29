@@ -816,6 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--time", required=True, type=float)
     for command in (ex, pv):
         command.add_argument("--camera", choices=("recordly", "classic"), help="硬件引擎的运镜模式")
+    ex.add_argument("--encoder", choices=("auto", "x264", "vt"), help="MP4 编码方式，自动、多核或省电硬编")
     ex.add_argument("--dump-camera", help="将硬件引擎的逐帧运镜数据写入 JSON")
     return p
 
@@ -828,6 +829,8 @@ def run_metal(args: argparse.Namespace) -> int:
     if args.cmd == "preview":
         command.extend(["--time", str(args.time)])
     else:
+        if args.encoder:
+            command.extend(["--encoder", args.encoder])
         if args.cutout:
             command.extend(["--cutout", args.cutout])
         if args.dump_camera:
@@ -849,6 +852,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return run_metal(args)
             args.engine = "rust"
             progress("GIF 使用 Rust 引擎和经典点击放大。")
+        if getattr(args, "encoder", None):
+            raise StudioError("指定编码方式需要使用 --engine metal 导出 MP4")
         if args.camera == "recordly" or getattr(args, "dump_camera", None):
             raise StudioError("连续跟镜与轨迹导出需要使用 --engine metal 和 MP4 或 PNG")
         if args.cmd == "export":

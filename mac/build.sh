@@ -6,6 +6,7 @@
 #   bash mac/build.sh test     只编译并运行自检（.build/mac-tests）
 # 可选环境变量：
 #   DUOJING_MEDIA_BIN=目录   构建时把该目录中的 ffmpeg / ffprobe 复制进 Resources/bin/，运行时优先使用
+#   DUOJING_X264_PREFIX=目录 指定 x264 静态库和头文件，设为 off 可只构建省电硬编
 #   DUOJING_DEBUG=1          以 -Onone -g 构建
 set -euo pipefail
 
@@ -37,12 +38,40 @@ if [[ ! -f .build/rust.dylib || rust/build.sh -nt .build/rust.dylib ]] ||
   bash tools/env.sh --require-rust -- bash rust/build.sh
 fi
 
+find_x264() {
+  local prefix
+  if [[ -n "${DUOJING_X264_PREFIX:-}" ]]; then
+    prefix="$DUOJING_X264_PREFIX"
+  elif command -v pkg-config >/dev/null && pkg-config --exists x264; then
+    prefix="$(pkg-config --variable=prefix x264)"
+  else
+    prefix=/opt/homebrew/opt/x264
+  fi
+  if [[ -f "$prefix/lib/libx264.a" && -f "$prefix/include/x264.h" ]]; then
+    printf '%s' "$prefix"
+  fi
+}
+
 build_exporter() {
   echo "› 编译硬件导出器"
-  local -a sources
+  local -a sources encoder_flags
+  local prefix
+  prefix="$(find_x264)"
+  encoder_flags=("${CAMERA[@]}")
+  rm -f "$WORK/x264-COPYING"
+  if [[ -n "$prefix" ]]; then
+    echo "  使用 x264 多核编码和 VideoToolbox 硬编"
+    clang -target "$TARGET" -isysroot "$SDK" -O3 -std=c11 -Wall -Wextra \
+      -I"$prefix/include" -c mac/Tools/X264Bridge.c -o "$WORK/X264Bridge.o"
+    encoder_flags=(-D DUOJING_HAS_X264 -import-objc-header mac/Tools/X264Bridge.h
+                   .build/rust.dylib "$WORK/X264Bridge.o" "$prefix/lib/libx264.a")
+    if [[ -f "$prefix/COPYING" ]]; then cp "$prefix/COPYING" "$WORK/x264-COPYING"; fi
+  else
+    echo "  未找到 x264 静态库，自动使用 VideoToolbox 硬编"
+  fi
   sources=(mac/Sources/Core/{CameraTrack,Project,Trace}.swift
                  mac/Tools/{NativeExporter,PersonMask}.swift mac/Tools/Export/*.swift)
-  swiftc "${COMMON[@]}" "${OPT[@]}" -parse-as-library "${CAMERA[@]}" "${LOCAL_RPATH[@]}" \
+  swiftc "${COMMON[@]}" "${OPT[@]}" -parse-as-library "${encoder_flags[@]}" "${LOCAL_RPATH[@]}" \
     "${sources[@]}" -o .build/duojing-export
   cp mac/Tools/Export/Compose.metal .build/Compose.metal
   .build/duojing-export warmup || echo "暂时无法预热 Metal，首次导出时会重试。" >&2
@@ -63,6 +92,7 @@ build_icon() {
 
 build_app() {
   if [[ "${DUOJING_EXPORTER_BUILT:-0}" != "1" ]]; then build_exporter; fi
+  if [[ -n "$(find_x264)" ]]; then COMMON+=(-D DUOJING_HAS_X264); fi
   echo "› 编译 Swift 源码（$(all_sources | wc -l | tr -d ' ') 个文件）"
   # shellcheck disable=SC2046
   swiftc "${COMMON[@]}" "${OPT[@]}" -parse-as-library \
@@ -95,6 +125,7 @@ build_app() {
   mkdir -p "$stage/Contents/Resources/.build"
   cp .build/duojing-export .build/Compose.metal "$stage/Contents/Resources/.build/"
   local lib
+  if [[ -f "$WORK/x264-COPYING" ]]; then cp "$WORK/x264-COPYING" "$stage/Contents/Resources/"; fi
   for lib in blood rust person_mask; do
     if [[ -f ".build/${lib}.dylib" ]]; then
       mkdir -p "$stage/Contents/Resources/.build"

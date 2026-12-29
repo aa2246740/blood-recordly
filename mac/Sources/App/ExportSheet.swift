@@ -26,6 +26,20 @@ struct ExportSheet: View {
             }
             .pickerStyle(.segmented)
             .disabled(isRunning)
+            if model.outputFormat == .mp4 && model.engine == .metal {
+                #if DUOJING_HAS_X264
+                Picker("编码方式", selection: $model.encoderProfile) {
+                    ForEach(EncoderProfile.allCases, id: \.self) { profile in
+                        Text(profile.title).tag(profile)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(isRunning)
+                #else
+                Text("当前版本使用低功耗硬件编码。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                #endif
+            }
             if model.outputFormat == .gif && model.engine == .metal {
                 Text("GIF 使用 Rust 引擎和经典点击放大。")
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)

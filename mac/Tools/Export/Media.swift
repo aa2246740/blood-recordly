@@ -80,6 +80,15 @@ struct Timeline {
         }
     }
 
+    func partitions(count: Int) -> [Range<Int>] {
+        let length = last - first + 1
+        return (0..<count).map { index in
+            let start = first + length * index / count
+            let end = first + length * (index + 1) / count
+            return start..<end
+        }
+    }
+
     func sourceTime(_ index: Int) -> Double {
         project.start + Double(index) * project.speed / Double(project.fps)
     }
@@ -137,15 +146,11 @@ final class OutputPool {
     ] as CFDictionary
 
     init(timeline: Timeline) throws {
-        let count = 12
-        let config = [kCVPixelBufferPoolMinimumBufferCountKey: count] as CFDictionary
         let attributes = videoAttributes(width: timeline.width, height: timeline.height)
         var result: CVPixelBufferPool?
-        guard CVPixelBufferPoolCreate(nil, config, attributes as CFDictionary, &result) == 0,
+        guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &result) == 0,
               let result else { throw ExportError("无法创建视频缓冲池") }
         pool = result
-        let warm = try (0..<count).map { _ in try allocate() }
-        withExtendedLifetime(warm) {}
     }
 
     func allocate() throws -> CVPixelBuffer {

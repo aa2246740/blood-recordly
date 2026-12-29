@@ -4,16 +4,20 @@ import VideoToolbox
 /// First failure wins. A failed stage makes upstream producers stop, while
 /// already submitted buffers still drain before the writer is cancelled.
 final class PipelineStatus {
-    private let lock = NSLock()
-    private var failure: Error?
+    // A cancellation must wake the muxer and any producer stalled behind a
+    // later chunk. Both sides use the same condition as the error state.
+    fileprivate let changed = NSCondition()
+    fileprivate private(set) var failure: Error?
 
     func fail(_ error: Error) {
-        lock.withLock {
-            if failure == nil { failure = error }
+        changed.withLock {
+            guard failure == nil else { return }
+            failure = error
+            changed.broadcast()
         }
     }
 
-    var error: Error? { lock.withLock { failure } }
+    var error: Error? { changed.withLock { failure } }
 
     func check() throws {
         if let error { throw error }
@@ -23,7 +27,8 @@ final class PipelineStatus {
 final class AudioTrack {
     let input: AVAssetWriterInput
     let reader: AVAssetReader
-    let output: AVAssetReaderAudioMixOutput
+    private let output: AVAssetReaderAudioMixOutput
+    private let duration: CMTime
 
     init(tracks: [AVAssetTrack], timeline: Timeline) throws {
         let composition = AVMutableComposition()
@@ -38,11 +43,12 @@ final class AudioTrack {
             try destination.insertTimeRange(CMTimeRange(start: start, end: end), of: track, at: .zero)
             mixed.append(destination)
         }
-        let duration = CMTimeMultiplyByFloat64(end - start, multiplier: 1 / timeline.project.speed)
+        duration = CMTimeMultiplyByFloat64(end - start, multiplier: 1 / timeline.project.speed)
         composition.scaleTimeRange(CMTimeRange(start: .zero, duration: end - start), toDuration: duration)
         reader = try AVAssetReader(asset: composition)
         output = AVAssetReaderAudioMixOutput(audioTracks: mixed, audioSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2,
+            AVLinearPCMIsNonInterleaved: false
         ])
         output.audioTimePitchAlgorithm = .timeDomain
         output.alwaysCopiesSampleData = false
@@ -56,6 +62,24 @@ final class AudioTrack {
     }
 
     deinit { reader.cancelReading() }
+
+    func nextSample() throws -> CMSampleBuffer? {
+        guard let sample = output.copyNextSampleBuffer() else {
+            if let error = reader.error { throw error }
+            return nil
+        }
+        // The time-stretch filter can emit a variable tail past the final edit,
+        // even with a reader timeRange. Trim only the last interleaved PCM buffer.
+        let remaining = duration - sample.presentationTimeStamp
+        let frames = CMTimeConvertScale(remaining, timescale: 48000, method: .roundHalfAwayFromZero).value
+        guard frames > 0 else { return nil }
+        guard frames < sample.numSamples else { return sample }
+        var trimmed: CMSampleBuffer?
+        let result = CMSampleBufferCopySampleBufferForRange(allocator: nil, sampleBuffer: sample,
+            sampleRange: CFRange(location: 0, length: Int(frames)), sampleBufferOut: &trimmed)
+        guard result == noErr, let trimmed else { throw ExportError("裁剪变速音轨失败") }
+        return trimmed
+    }
 }
 
 private func checkVT(_ status: OSStatus, _ operation: String) throws {
@@ -103,44 +127,86 @@ private func makeSession(_ timeline: Timeline) throws -> VTCompressionSession {
     }
 }
 
-/// GPU results arrive on a serial submission queue. VT output and writer
-/// readiness both feed the same mux queue. Limit the number of frames between
-/// those queues so disk stalls also apply backpressure to the decoder.
-final class Encoder {
+protocol VideoEncoder: AnyObject {
+    var format: CMVideoFormatDescription { get }
+    func encode(_ image: CVPixelBuffer, index: Int, to writer: MovieWriter) throws
+    func drain(to writer: MovieWriter) throws
+}
+
+final class VTEncoder: VideoEncoder {
+    let format: CMVideoFormatDescription
     private let session: VTCompressionSession
+    private let fps: Int32
+
+    init(timeline: Timeline) throws {
+        fps = Int32(timeline.project.fps)
+        var hint: CMVideoFormatDescription?
+        try checkVT(CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_H264,
+            width: Int32(timeline.width), height: Int32(timeline.height), extensions: nil,
+            formatDescriptionOut: &hint), "创建 H.264 格式")
+        guard let hint else { throw ExportError("无法创建 H.264 格式") }
+        format = hint
+        session = try makeSession(timeline)
+    }
+
+    deinit { VTCompressionSessionInvalidate(session) }
+
+    func encode(_ image: CVPixelBuffer, index: Int, to writer: MovieWriter) throws {
+        try writer.reserveFrame(index: index)
+        let code = VTCompressionSessionEncodeFrame(session, imageBuffer: image,
+            presentationTimeStamp: CMTime(value: Int64(index), timescale: fps),
+            duration: CMTime(value: 1, timescale: fps), frameProperties: nil,
+            infoFlagsOut: nil) { code, flags, sample in
+                guard code == noErr, !flags.contains(.frameDropped), let sample else {
+                    writer.status.fail(ExportError("第 \(index + 1) 帧编码失败（\(code)）"))
+                    return
+                }
+                writer.accept(sample, index: index)
+            }
+        try checkVT(code, "编码视频帧")
+    }
+
+    func drain(to writer: MovieWriter) throws {
+        try checkVT(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid), "完成编码")
+    }
+}
+
+/// Only the mux queue appends video. Completed packets from any chunk can
+/// arrive early, but are consumed strictly in ascending global frame order.
+final class MovieWriter {
     private let writer: AVAssetWriter
     private let video: AVAssetWriterInput
     private let audio: AudioTrack?
     private let timeline: Timeline
-    private let status: PipelineStatus
+    let status: PipelineStatus
     private let mux = DispatchQueue(label: "shuangjing.video.mux", qos: .userInitiated)
     private let finished = DispatchGroup()
-    private let arrivals = NSCondition()
+    private var arrivals: NSCondition { status.changed }
     // Count submitted frames until the writer consumes their encoded samples.
     // A cancelled session may discard samples while the writer is shutting down.
-    private let capacity = 32
+    private let capacity: Int
+    private let inFlightWindow = 32
     private var pending = 0
     private var sealed = false
     private var waiting: [Int: CMSampleBuffer] = [:]
     private var next = 0
     private var videoEnded = false
     private var audioEnded = false
-    private(set) var encodeSeconds = 0.0
     private(set) var appendSeconds = 0.0
-    private(set) var drainSeconds = 0.0
 
-    init(destination: URL, timeline: Timeline, audio: AudioTrack?, status: PipelineStatus) throws {
+    init(destination: URL, timeline: Timeline, audio: AudioTrack?, status: PipelineStatus,
+         format: CMVideoFormatDescription, parallel: Bool, fastStart: Bool) throws {
+        // Allow later chunks to buffer compressed packets, never raw video.
+        // The current chunk can always make progress even when this fills.
+        capacity = parallel ? 4096 : inFlightWindow
         self.timeline = timeline
         self.audio = audio
         self.status = status
         writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
-        writer.shouldOptimizeForNetworkUse = true
-        // MP4 passthrough needs the compressed media subtype before writing starts.
-        var hint: CMVideoFormatDescription?
-        try checkVT(CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_H264,
-            width: Int32(timeline.width), height: Int32(timeline.height), extensions: nil,
-            formatDescriptionOut: &hint), "创建 H.264 格式")
-        video = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: hint)
+        // Fast-start rewrites the whole file at finish. Preserve the original
+        // VideoToolbox path and avoid that second write for multicore exports.
+        writer.shouldOptimizeForNetworkUse = fastStart
+        video = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         video.expectsMediaDataInRealTime = false
         guard writer.canAdd(video) else { throw ExportError("无法写入 H.264 视频轨道") }
         writer.add(video)
@@ -151,9 +217,7 @@ final class Encoder {
                 throw audio.reader.error ?? ExportError("音轨读取失败")
             }
         }
-        session = try makeSession(timeline)
         guard writer.startWriting() else {
-            VTCompressionSessionInvalidate(session)
             throw writer.error ?? ExportError("无法创建 MP4")
         }
         writer.startSession(atSourceTime: .zero)
@@ -170,12 +234,13 @@ final class Encoder {
         guard let audio, !audioEnded else { return }
         while audio.input.isReadyForMoreMediaData {
             let appended = autoreleasepool { () -> Bool in
-                guard status.error == nil, let sample = audio.output.copyNextSampleBuffer() else {
-                    if let error = audio.reader.error { status.fail(error) }
-                    return false
+                do {
+                    guard status.error == nil, let sample = try audio.nextSample() else { return false }
+                    if audio.input.append(sample) { return true }
+                    status.fail(writer.error ?? ExportError("音频写入失败"))
+                } catch {
+                    status.fail(error)
                 }
-                if audio.input.append(sample) { return true }
-                status.fail(writer.error ?? ExportError("音频写入失败"))
                 return false
             }
             if !appended {
@@ -193,13 +258,14 @@ final class Encoder {
             // requestMediaDataWhenReady keeps invoking a block that returns
             // while ready. Sleep on an actual arrival instead of spinning.
             arrivals.lock()
-            while waiting[next] == nil && !sealed {
+            while waiting[next] == nil && !sealed && status.failure == nil {
                 arrivals.wait()
             }
             let sample = waiting.removeValue(forKey: next)
             if sample != nil {
                 pending -= 1
-                arrivals.broadcast()
+                next += 1
+                if pending >= capacity - 1 { arrivals.broadcast() }
             }
             arrivals.unlock()
             guard let sample else {
@@ -216,7 +282,6 @@ final class Encoder {
                 status.fail(writer.error ?? ExportError("视频写入失败"))
                 return
             }
-            next += 1
         }
         if next == timeline.count {
             videoEnded = true
@@ -225,56 +290,33 @@ final class Encoder {
         }
     }
 
-    private func reserveFrame() throws {
+    func reserveFrame(index: Int) throws {
         arrivals.lock()
         defer { arrivals.unlock() }
-        let deadline = Date(timeIntervalSinceNow: 30)
-        while pending >= capacity {
-            try status.check()
-            guard arrivals.wait(until: deadline) else {
+        while pending >= capacity && index >= next + inFlightWindow {
+            if let error = status.failure { throw error }
+            guard arrivals.wait(until: Date(timeIntervalSinceNow: 30)) else {
                 throw writer.error ?? ExportError("等待写入视频超时")
             }
         }
-        try status.check()
+        if let error = status.failure { throw error }
         pending += 1
     }
 
-    func encode(_ image: CVPixelBuffer, index: Int) throws {
-        try reserveFrame()
-        let fps = Int32(timeline.project.fps)
-        let start = now()
-        let code = VTCompressionSessionEncodeFrame(session, imageBuffer: image,
-            presentationTimeStamp: CMTime(value: Int64(index), timescale: fps),
-            duration: CMTime(value: 1, timescale: fps), frameProperties: nil,
-            infoFlagsOut: nil) { [weak self] code, flags, sample in
-                guard let self else { return }
-                self.arrivals.lock()
-                defer {
-                    self.arrivals.broadcast()
-                    self.arrivals.unlock()
-                }
-                guard code == noErr, !flags.contains(.frameDropped), let sample else {
-                    self.status.fail(ExportError("第 \(index + 1) 帧编码失败（\(code)）"))
-                    return
-                }
-                self.waiting[index] = sample
-            }
-        try checkVT(code, "编码视频帧")
-        encodeSeconds += now() - start
+    func accept(_ sample: CMSampleBuffer, index: Int) {
+        arrivals.lock()
+        waiting[index] = sample
+        if index == next { arrivals.broadcast() }
+        arrivals.unlock()
     }
 
     func finish() throws {
-        let start = now()
-        let code = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
-        VTCompressionSessionInvalidate(session)
         arrivals.lock()
         sealed = true
-        arrivals.signal()
+        arrivals.broadcast()
         arrivals.unlock()
-        drainSeconds = now() - start
         do {
             try status.check()
-            try checkVT(code, "完成编码")
             guard finished.wait(timeout: .now() + 30) == .success else {
                 throw writer.error ?? ExportError("等待音视频封装超时")
             }

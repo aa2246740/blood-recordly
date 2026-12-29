@@ -6,8 +6,14 @@
 .build/duojing-export warmup
 .build/duojing-export export 工程.json 成片.mp4 --camera recordly --dump-camera 运镜.json
 .build/duojing-export preview 工程.json 预览.png --camera classic --time 1.25
-python3 scripts/studio.py export 工程.json 成片.mp4 --engine metal --camera recordly
+python3 scripts/studio.py export 工程.json 成片.mp4 --engine metal --camera recordly --encoder auto
+.build/duojing-export export 工程.json 多核.mp4 --encoder x264
+.build/duojing-export export 工程.json 省电.mp4 --encoder vt
 ```
+
+`--encoder` 只影响本次 MP4 导出。默认的 `auto` 优先用编译时静态链接的 x264，缺少时使用 VideoToolbox。指定 `x264` 会强制使用多核编码，未编入时会提示错误。指定 `vt` 会强制使用低功耗硬编。命令行会在标准错误中显示实际编码器和分段数。
+
+多核模式使用 CRF 20 和 CAVLC，优先兼顾速度与屏幕文字清晰度。无画中画且至少 360 帧时，分成两段并行解码、合成和编码。每段从独立关键帧开始，整个文件仍然只有一条 H.264 视频轨道。短片、画中画和抠像采用连续处理。多核模式的 MP4 索引写在片尾，可以省去收尾时重写整片的开销。若要上传后边下载边播，可选 `vt` 将索引写到片头。
 
 `--camera` 仅覆盖当前调用。没有指定时读取工程的 `cameraMode`，缺省值为 `recordly`。连续模式使用成片的时间轴，将间隔不超过 2.5 秒的点击分组。每组提前推进，拉远时锁定跟随目标。手动焦点区间保留给手动镜头。经典模式沿用点击后的放大曲线。两种模式都遵循工程的目标倍率。
 
@@ -49,7 +55,7 @@ python3 scripts/studio.py export 工程.json 抠像.mp4 --engine rust --cutout a
 
 ## 输出和取消
 
-编码成功后才会原子替换已有输出。按 Ctrl+C 或从界面中断导出时，脚本停止 FFmpeg 进程并清理 `.part` 文件和临时目录。
+编码成功后才会原子替换已有输出。按 Ctrl+C 或从界面中断导出时，原生导出器会取消全部分段并清理临时目录。兼容引擎会停止 FFmpeg 进程并清理 `.part` 文件和临时目录。
 
 进度和提示在标准错误，一行一条。失败也写到标准错误，以中文说明原因，退出码为 1。
 
