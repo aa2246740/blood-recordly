@@ -1,0 +1,44 @@
+{
+  "input": "screen.mp4",
+  "trace": "trace.csv",
+  "start": 0.0,
+  "end": 0.0,
+  "speed": 1.0,
+  "fps": 30,
+  "width": 0,
+  "zoom": 185,
+  "padding": 36,
+  "radius": 20,
+  "top": "#3B4EC2",
+  "bottom": "#14132B",
+  "smoothing": 65,
+  "cursor": true,
+  "autoZoom": true,
+  "audio": false,
+  "manual": [
+    {
+      "start": 5.7,
+      "end": 7.2,
+      "x": 0.5,
+      "y": 0.79
+    }
+  ],
+  "captions": [
+    {
+      "start": 0.3,
+      "end": 2.6,
+      "text": "打开自动运镜，点击画面平滑拉近"
+    },
+    {
+      "start": 3.2,
+      "end": 5.3,
+      "text": "点右上角按钮开始预览渲染"
+    },
+    {
+      "start": 5.7,
+      "end": 7.5,
+      "text": "手动拉近看底部渲染进度"
+    }
+  ],
+  "webcam": "webcam.mov"
+}

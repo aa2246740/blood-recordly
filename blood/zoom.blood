@@ -1,0 +1,159 @@
+namespace duojing
+
+/// Maximum normalized coordinate for `suggest_zooms` click focus (1.0 == 1_000_000).
+pub const MAX_NORM_COORD: u32 = 1_000_000u32
+/// Maximum gap (ms) between consecutive clicks merged into one zoom cluster.
+pub const CLICK_CLUSTER_GAP_MS: u64 = 2500u64
+/// Nominal lead-in before first click (ms), post-click hold + exit (ms), and max delay (ms).
+pub const SUGGEST_LEAD_IN_MS: i64 = 1000i64
+pub const SUGGEST_TAIL_MS: i64 = 500i64
+pub const SUGGEST_MIN_LEAD_MS: i64 = 500i64
+pub const SUGGEST_MAX_DELAY_MS: i64 = 500i64
+
+/// Plain Blood implementation shared by `@export("suggest_zooms")` and in-package `@budget` tests.
+@inline
+pub fn suggest_zooms_impl(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    // 1. Validate duration and slice lengths.
+    if duration == 0u32 || duration > MAX_TIME_MS {
+        return -1i32
+    }
+    if clicks.len() % 3u64 != 0u64 || reserved.len() % 2u64 != 0u64 {
+        return -1i32
+    }
+
+    let num_clicks = clicks.len() / 3u64
+    let num_reserved = reserved.len() / 2u64
+    if num_clicks > 536_870_911u64 || out.len() < num_clicks * 4u64 {
+        return -1i32
+    }
+
+    // 2. Validate every click triple before mutating `out`.
+    let prev_click_t: u32 = 0u32
+    for i in 0u64..num_clicks {
+        let base = i * 3u64
+        let t = clicks[base]
+        let x = clicks[base + 1u64]
+        let y = clicks[base + 2u64]
+        if t >= duration || x > MAX_NORM_COORD || y > MAX_NORM_COORD {
+            return -1i32
+        }
+        if i > 0u64 && t < prev_click_t {
+            return -1i32
+        }
+        prev_click_t = t
+    }
+
+    // 3. Validate every reserved interval before mutating `out`.
+    let prev_res_end: u32 = 0u32
+    for j in 0u64..num_reserved {
+        let base = j * 2u64
+        let a = reserved[base]
+        let b = reserved[base + 1u64]
+        if a >= b || b > duration {
+            return -1i32
+        }
+        if j > 0u64 && a < prev_res_end {
+            return -1i32
+        }
+        prev_res_end = b
+    }
+
+    if num_clicks == 0u64 {
+        return 0i32
+    }
+
+    // 4. Cluster clicks (gap <= 2500 ms) and scan reserved intervals with a monotonic pointer.
+    let written: u64 = 0u64
+    let r_idx: u64 = 0u64
+    let c_idx: u64 = 0u64
+    let dur_i = duration.to_i64()
+
+    while c_idx < num_clicks {
+        let first_base = c_idx * 3u64
+        let first_t = clicks[first_base].to_u64()
+        let first_x = clicks[first_base + 1u64]
+        let first_y = clicks[first_base + 2u64]
+        let last_t: u64 = first_t
+        c_idx += 1u64
+
+        while c_idx < num_clicks {
+            let next_t = clicks[c_idx * 3u64].to_u64()
+            if next_t - last_t <= CLICK_CLUSTER_GAP_MS {
+                last_t = next_t
+                c_idx += 1u64
+            } else {
+                break
+            }
+        }
+
+        // Advance past all reserved spans ending at or before `first_t`.
+        while r_idx < num_reserved && reserved[r_idx * 2u64 + 1u64].to_u64() <= first_t {
+            r_idx += 1u64
+        }
+
+        // Now every reserved span < r_idx has end <= first_t, and reserved[r_idx] (if any)
+        // has end > first_t. Thus the cluster overlaps a reserved span iff `last_t >= reserved[r_idx].start`.
+        if r_idx < num_reserved && last_t >= reserved[r_idx * 2u64].to_u64() {
+            continue
+        }
+
+        let lo_i: i64 = if r_idx > 0u64 {
+            reserved[(r_idx - 1u64) * 2u64 + 1u64].to_i64()
+        } else {
+            0i64
+        }
+        let hi_i: i64 = if r_idx < num_reserved {
+            reserved[r_idx * 2u64].to_i64()
+        } else {
+            dur_i
+        }
+
+        let f_i = first_t.to_i64()
+        let l_i = last_t.to_i64()
+        let start = std.num.max(lo_i, f_i - SUGGEST_LEAD_IN_MS)
+        let end = std.num.min(hi_i, l_i + SUGGEST_TAIL_MS)
+        if end <= start {
+            continue
+        }
+
+        let lead_slack = std.num.max(0i64, f_i - start - SUGGEST_MIN_LEAD_MS)
+        let right_slack = hi_i - end
+        let delay = std.num.min(SUGGEST_MAX_DELAY_MS, std.num.min(lead_slack, right_slack))
+
+        let out_base = written * 4u64
+        out[out_base] = (start + delay).to_u32()
+        out[out_base + 1u64] = (end + delay).to_u32()
+        out[out_base + 2u64] = first_x
+        out[out_base + 3u64] = first_y
+        written += 1u64
+    }
+
+    written.to_i32()
+}
+
+/// Builds editable auto-zoom suggestion regions from explicit click events, excluding
+/// manual reserved spans and applying delayed anticipation shifts.
+///
+/// - `clicks`: sorted nondecreasing triples `[t_ms, x, y]` in edited ms (`0 <= t < duration`,
+///   `x, y in 0..=1_000_000`).
+/// - `reserved`: sorted disjoint half-open pairs `[start_ms, end_ms)` within `duration` (`start < end`).
+/// - `out`: caller output buffer with at least `4 * (clicks.len() / 3)` elements; each emitted
+///   region writes `[start_ms, end_ms, focus_x, focus_y]`.
+/// - `duration`: edited clip length in ms (`1..=86_400_000`).
+///
+/// Runs in `O(clicks + reserved)` time with zero heap allocations.
+/// Returns the number of regions written (`>= 0`), or `-1` if any input is invalid (without mutating `out`).
+@export("suggest_zooms")
+pub fn suggest_zooms(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    suggest_zooms_impl(clicks, reserved, mut out, duration)
+}

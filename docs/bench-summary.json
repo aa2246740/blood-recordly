@@ -1,0 +1,229 @@
+{
+  "schema": "duojing-bench-summary/v1",
+  "mode": "full",
+  "ts": "2026-12-29T01:22:24Z",
+  "pass": true,
+  "total_s": 36.7508,
+  "git": {
+    "sha": "52bbcaec53dc3fdd4427e4d57a723014758f5902",
+    "dirty": false
+  },
+  "machine": {
+    "os": "macOS 26.6.2",
+    "build": "25G83",
+    "arch": "arm64",
+    "cpu": "Apple M5 Pro (Virtual)",
+    "cores": 6,
+    "ram_gb": 10,
+    "py": "3.12.16"
+  },
+  "compilers": {
+    "blood": "blood 0.0.26 (#26b18274, store vintage #33f2e756)",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "dylibs": {
+    "blood": {
+      "bytes": 118440,
+      "sha256": "9720febe04118bad"
+    },
+    "rust": {
+      "bytes": 401416,
+      "sha256": "b21512f63d9872fa"
+    }
+  },
+  "correctness": {
+    "pass": true,
+    "cases": "17/17",
+    "frames": 127,
+    "oracle_frames": 68,
+    "invalid": 36,
+    "pixels": 85768718,
+    "sha256": "e7df9b7806fed3dc"
+  },
+  "workloads": {
+    "engine/1080p": {
+      "pass": true,
+      "unit_round": "ms",
+      "unit_frame": "ms/frame",
+      "rounds": 10,
+      "frames_per_round": 90,
+      "orders": [
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA"
+      ],
+      "raw_round_ms": {
+        "blood": [
+          33.9,
+          36.57,
+          32.55,
+          36.21,
+          32.56,
+          34.28,
+          37.11,
+          33.67,
+          33.17,
+          33.17
+        ],
+        "rust": [
+          24.8,
+          24.99,
+          24.18,
+          23.89,
+          23.98,
+          24.82,
+          23.94,
+          24.86,
+          25.95,
+          24.96
+        ]
+      },
+      "blood": {
+        "round_med_ms": 33.79,
+        "frame_med_ms": 0.367,
+        "frame_p95_ms": 0.447,
+        "cv_pct": 4.94,
+        "fps": 2663.82
+      },
+      "rust": {
+        "round_med_ms": 24.81,
+        "frame_med_ms": 0.267,
+        "frame_p95_ms": 0.329,
+        "cv_pct": 2.62,
+        "fps": 3627.74
+      },
+      "ratio_b_over_r": {
+        "paired_med": 1.3624,
+        "of_medians": 1.3619,
+        "min": 1.278,
+        "max": 1.5502
+      },
+      "sha256": "a8715dd9089a0cb6",
+      "exact": true
+    },
+    "engine/4k": {
+      "pass": true,
+      "unit_round": "ms",
+      "unit_frame": "ms/frame",
+      "rounds": 8,
+      "frames_per_round": 90,
+      "orders": [
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA"
+      ],
+      "raw_round_ms": {
+        "blood": [
+          145.34,
+          146.75,
+          146.3,
+          145.42,
+          151.67,
+          143.22,
+          145.62,
+          145.92
+        ],
+        "rust": [
+          104.05,
+          104.59,
+          104.75,
+          106.61,
+          103.82,
+          107.85,
+          105.92,
+          104.12
+        ]
+      },
+      "blood": {
+        "round_med_ms": 145.77,
+        "frame_med_ms": 1.587,
+        "frame_p95_ms": 1.885,
+        "cv_pct": 1.65,
+        "fps": 617.4
+      },
+      "rust": {
+        "round_med_ms": 104.67,
+        "frame_med_ms": 1.092,
+        "frame_p95_ms": 1.492,
+        "cv_pct": 1.37,
+        "fps": 859.84
+      },
+      "ratio_b_over_r": {
+        "paired_med": 1.3968,
+        "of_medians": 1.3927,
+        "min": 1.3279,
+        "max": 1.4608
+      },
+      "sha256": "cccbf0fcd0ae0d4f",
+      "exact": true
+    },
+    "e2e/1080p-3s": {
+      "pass": true,
+      "unit_round": "s",
+      "rounds": 6,
+      "duration_s": 3,
+      "frames": 90,
+      "orders": [
+        "AB",
+        "BA",
+        "AB",
+        "BA",
+        "AB",
+        "BA"
+      ],
+      "raw_round_s": {
+        "blood": [
+          0.752,
+          0.76,
+          0.739,
+          0.753,
+          0.743,
+          0.75
+        ],
+        "rust": [
+          0.739,
+          0.765,
+          0.743,
+          0.744,
+          0.755,
+          0.726
+        ]
+      },
+      "blood": {
+        "med_s": 0.751,
+        "p95_s": 0.758,
+        "iqr_s": 0.008,
+        "cv_pct": 0.97
+      },
+      "rust": {
+        "med_s": 0.743,
+        "p95_s": 0.763,
+        "iqr_s": 0.012,
+        "cv_pct": 1.8
+      },
+      "ratio_b_over_r": {
+        "paired_med": 1.0035,
+        "of_medians": 1.0099,
+        "min": 0.9847,
+        "max": 1.033
+      },
+      "video_sha256": "6a9106a167b0b773",
+      "audio_sha256": "b6e4a673f70dbdac",
+      "audio_ok": true,
+      "exact": true
+    }
+  }
+}

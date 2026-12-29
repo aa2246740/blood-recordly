@@ -1,0 +1,5 @@
+{
+  "name": "双镜 · Apple Silicon",
+  "platform": "macos",
+  "install": "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; xcrun simctl delete unavailable || true; if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg; fi"
+}

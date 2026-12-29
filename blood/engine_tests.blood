@@ -1,0 +1,924 @@
+namespace duojing
+
+/// Packs R, G, B, A bytes into little-endian RGBA u32 (`R | G<<8 | B<<16 | A<<24`).
+priv fn pack_rgba(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    (r & 0xFFu32) | ((g & 0xFFu32) << 8u32) | ((b & 0xFFu32) << 16u32) | ((a & 0xFFu32) << 24u32)
+}
+
+/// Builds a deterministic synthetic source image where every pixel encodes its coordinates
+/// and has non-opaque alpha (so tests catch any missed alpha forcing or coordinate shift).
+priv fn make_pattern_src(w: u64, h: u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(w * h)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let r = ((x * 7u64 + y * 3u64) & 0xFFu64).to_u32()
+            let g = ((x * 5u64 + y * 11u64 + 17u64) & 0xFFu64).to_u32()
+            let b = ((x * 13u64 + y * 2u64 + 91u64) & 0xFFu64).to_u32()
+            let a = (((x + y) * 19u64) & 0x7Fu64).to_u32()
+            out.push(pack_rgba(r, g, b, a))
+        }
+    }
+    out
+}
+
+/// Direct, unoptimized scalar reference oracle implementing `docs/engine.md` literally
+/// (per-pixel corner distance check, per-pixel coordinate division, per-pixel gradient).
+priv fn ref_render_frame(
+    src: [u32],
+    mut dst: [u32],
+    params: [u32],
+    mut state: [u32],
+) -> i32 {
+    if params.len() != 12u64 || state.len() != 8u64 {
+        return 0i32
+    }
+    let w_u = params[0]
+    let h_u = params[1]
+    if w_u < 16u32 || w_u > 8192u32 || h_u < 16u32 || h_u > 8192u32 {
+        return 0i32
+    }
+    let w = w_u.to_u64()
+    let h = h_u.to_u64()
+    if src.len() != w * h || dst.len() != w * h {
+        return 0i32
+    }
+    let t = params[2]
+    let px = params[3]
+    let py = params[4]
+    let flags = params[5]
+    let zoom_param = params[6]
+    let pad_u = params[7]
+    let rad_u = params[8]
+    let bg_top = params[9]
+    let bg_bot = params[10]
+    let smooth_pct = params[11]
+    let min_dim = std.num.min(w_u, h_u)
+    if t > 86_400_000u32
+        || px >= w_u
+        || py >= h_u
+        || flags > 15u32
+        || zoom_param < 100u32
+        || zoom_param > 400u32
+        || pad_u > min_dim / 4u32
+        || rad_u > min_dim / 4u32
+        || smooth_pct > 95u32
+    {
+        return 0i32
+    }
+
+    let init = state[0]
+    let prev_t = state[1]
+    let sx = state[2]
+    let sy = state[3]
+    let clicked = state[4]
+    let click_t = state[5]
+    let fx = state[6]
+    let fy = state[7]
+    if init > 1u32 || clicked > 1u32 {
+        return 0i32
+    }
+    if init == 0u32 {
+        if prev_t != 0u32 || sx != 0u32 || sy != 0u32 || clicked != 0u32 || click_t != 0u32 || fx != 0u32 || fy != 0u32 {
+            return 0i32
+        }
+    } else {
+        if prev_t > t
+            || sx > (w_u - 1u32) * 256u32
+            || sy > (h_u - 1u32) * 256u32
+            || click_t > prev_t
+            || fx >= w_u
+            || fy >= h_u
+        {
+            return 0i32
+        }
+    }
+
+    let new_sx: u64 = if init == 0u32 {
+        px.to_u64() * 256u64
+    } else {
+        (sx.to_u64() * smooth_pct.to_u64() + px.to_u64() * 256u64 * (100u64 - smooth_pct.to_u64()) + 50u64) / 100u64
+    }
+    let new_sy: u64 = if init == 0u32 {
+        py.to_u64() * 256u64
+    } else {
+        (sy.to_u64() * smooth_pct.to_u64() + py.to_u64() * 256u64 * (100u64 - smooth_pct.to_u64()) + 50u64) / 100u64
+    }
+    let is_click = (flags & 2u32) != 0u32
+    let new_clicked = if is_click { 1u32 } else { clicked }
+    let new_click_t = if is_click { t } else { click_t }
+    let new_fx = if is_click { px } else { fx }
+    let new_fy = if is_click { py } else { fy }
+
+    state[0] = 1u32
+    state[1] = t
+    state[2] = new_sx.to_u32()
+    state[3] = new_sy.to_u32()
+    state[4] = new_clicked
+    state[5] = new_click_t
+    state[6] = new_fx
+    state[7] = new_fy
+
+    let z: u64 = if (flags & 8u32) != 0u32 {
+        zoom_param.to_u64()
+    } else if (flags & 4u32) != 0u32 && new_clicked == 1u32 {
+        let age = (t - new_click_t).to_u64()
+        let a = if age >= 1750u64 { 0u64 } else { std.num.min(std.num.min(age, 250u64), 1750u64 - age) }
+        100u64 + ((zoom_param.to_u64() - 100u64) * a * a * (750u64 - 2u64 * a)) / 15_625_000u64
+    } else {
+        100u64
+    }
+    let zfx: u64 = if (flags & 8u32) != 0u32 { px.to_u64() } else { new_fx.to_u64() }
+    let zfy: u64 = if (flags & 8u32) != 0u32 { py.to_u64() } else { new_fy.to_u64() }
+
+    let pad = pad_u.to_u64()
+    let rad = rad_u.to_u64()
+    let cx = w * 100u64 / z
+    let cy = h * 100u64 / z
+    let ox = std.num.clamp(zfx.to_i64() - (cx / 2u64).to_i64(), 0i64, (w - cx).to_i64()).to_u64()
+    let oy = std.num.clamp(zfy.to_i64() - (cy / 2u64).to_i64(), 0i64, (h - cy).to_i64()).to_u64()
+    let ix = w - 2u64 * pad
+    let iy = h - 2u64 * pad
+
+    let tr = (bg_top & 0xFFu32).to_u64()
+    let tg = ((bg_top >> 8u32) & 0xFFu32).to_u64()
+    let tb = ((bg_top >> 16u32) & 0xFFu32).to_u64()
+    let br = (bg_bot & 0xFFu32).to_u64()
+    let bg_g = ((bg_bot >> 8u32) & 0xFFu32).to_u64()
+    let bb = ((bg_bot >> 16u32) & 0xFFu32).to_u64()
+    let hm1 = h - 1u64
+
+    for y in 0u64..h {
+        let gr = (tr * (hm1 - y) + br * y) / hm1
+        let gg = (tg * (hm1 - y) + bg_g * y) / hm1
+        let gb = (tb * (hm1 - y) + bb * y) / hm1
+        let grad = pack_rgba(gr.to_u32(), gg.to_u32(), gb.to_u32(), 255u32)
+        for x in 0u64..w {
+            let inside_rect = x >= pad && x < w - pad && y >= pad && y < h - pad
+            if !inside_rect {
+                dst[y * w + x] = grad
+            } else {
+                let dist_x = std.num.min(x - pad, w - 1u64 - pad - x)
+                let dist_y = std.num.min(y - pad, h - 1u64 - pad - y)
+                let dx = if rad > dist_x { rad - dist_x } else { 0u64 }
+                let dy = if rad > dist_y { rad - dist_y } else { 0u64 }
+                if dx * dx + dy * dy > rad * rad {
+                    dst[y * w + x] = grad
+                } else {
+                    let src_x = ox + ((x - pad) * cx) / ix
+                    let src_y = oy + ((y - pad) * cy) / iy
+                    dst[y * w + x] = src[src_y * w + src_x] | 0xFF00_0000u32
+                }
+            }
+        }
+    }
+
+    if (flags & 1u32) != 0u32 {
+        if new_clicked == 1u32 && t - new_click_t < 400u32 {
+            let age = t - new_click_t
+            let ring_r = (10u32 + age / 16u32).to_i64()
+            let r_in2 = (ring_r - 2i64) * (ring_r - 2i64)
+            let r_out2 = ring_r * ring_r
+            let rcx = project_coord(new_fx.to_u64(), ox, ix, cx, pad)
+            let rcy = project_coord(new_fy.to_u64(), oy, iy, cy, pad)
+            for y in 0u64..h {
+                let dy = y.to_i64() - rcy
+                for x in 0u64..w {
+                    let dx = x.to_i64() - rcx
+                    let d2 = dx * dx + dy * dy
+                    if d2 >= r_in2 && d2 <= r_out2 {
+                        dst[y * w + x] = pack_rgba(0xFFu32, 0xACu32, 0x44u32, 0xFFu32)
+                    }
+                }
+            }
+        }
+        let ccx = project_coord(new_sx / 256u64, ox, ix, cx, pad)
+        let ccy = project_coord(new_sy / 256u64, oy, iy, cy, pad)
+        for y in 0u64..h {
+            let dy = y.to_i64() - ccy
+            for x in 0u64..w {
+                let dx = x.to_i64() - ccx
+                let d2 = dx * dx + dy * dy
+                if d2 <= 36i64 {
+                    dst[y * w + x] = pack_rgba(0xFFu32, 0xFFu32, 0xFFu32, 0xFFu32)
+                } else if d2 <= 64i64 {
+                    dst[y * w + x] = pack_rgba(0x18u32, 0x23u32, 0x35u32, 0xFFu32)
+                }
+            }
+        }
+    }
+
+    1i32
+}
+
+/// Naive O(clicks * reserved) reference oracle for `suggest_zooms` verifying our O(clicks + reserved) scan.
+priv fn ref_suggest_zooms(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    if duration == 0u32 || duration > 86_400_000u32 {
+        return -1i32
+    }
+    if clicks.len() % 3u64 != 0u64 || reserved.len() % 2u64 != 0u64 {
+        return -1i32
+    }
+    let nc = clicks.len() / 3u64
+    let nr = reserved.len() / 2u64
+    if out.len() < nc * 4u64 {
+        return -1i32
+    }
+    for i in 0u64..nc {
+        let t = clicks[i * 3u64]
+        let x = clicks[i * 3u64 + 1u64]
+        let y = clicks[i * 3u64 + 2u64]
+        if t >= duration || x > 1_000_000u32 || y > 1_000_000u32 {
+            return -1i32
+        }
+        if i > 0u64 && t < clicks[(i - 1u64) * 3u64] {
+            return -1i32
+        }
+    }
+    for j in 0u64..nr {
+        let a = reserved[j * 2u64]
+        let b = reserved[j * 2u64 + 1u64]
+        if a >= b || b > duration {
+            return -1i32
+        }
+        if j > 0u64 && a < reserved[(j - 1u64) * 2u64 + 1u64] {
+            return -1i32
+        }
+    }
+    let written: u64 = 0u64
+    let i: u64 = 0u64
+    while i < nc {
+        let f = clicks[i * 3u64].to_i64()
+        let fx = clicks[i * 3u64 + 1u64]
+        let fy = clicks[i * 3u64 + 2u64]
+        let l: i64 = f
+        i += 1u64
+        while i < nc && clicks[i * 3u64].to_i64() - l <= 2500i64 {
+            l = clicks[i * 3u64].to_i64()
+            i += 1u64
+        }
+        let conflict: bool = false
+        let lo: i64 = 0i64
+        let hi: i64 = duration.to_i64()
+        for j in 0u64..nr {
+            let a = reserved[j * 2u64].to_i64()
+            let b = reserved[j * 2u64 + 1u64].to_i64()
+            if f < b && l >= a {
+                conflict = true
+            }
+            if b <= f && b > lo {
+                lo = b
+            }
+            if a > l && a < hi {
+                hi = a
+            }
+        }
+        if !conflict {
+            let start = std.num.max(lo, f - 1000i64)
+            let end = std.num.min(hi, l + 500i64)
+            if end > start {
+                let delay = std.num.min(500i64, std.num.min(std.num.max(0i64, f - start - 500i64), hi - end))
+                out[written * 4u64] = (start + delay).to_u32()
+                out[written * 4u64 + 1u64] = (end + delay).to_u32()
+                out[written * 4u64 + 2u64] = fx
+                out[written * 4u64 + 3u64] = fy
+                written += 1u64
+            }
+        }
+    }
+    written.to_i32()
+}
+
+// ---------------------------------------------------------------------------
+// render_frame validation & non-mutation tests
+// ---------------------------------------------------------------------------
+
+test "render_frame rejects malformed buffer lengths and never mutates dst or state" {
+    let src = Vec.filled<u32>(256u64, 0x11223344u32)
+    let dst = Vec.filled<u32>(256u64, 0xDEAD_BEEFu32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let valid_params: Vec<u32> = [
+        16u32, 16u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+    ]
+    let short_params: Vec<u32> = [16u32, 16u32, 0u32]
+    let short_state: Vec<u32> = [0u32, 0u32, 0u32, 0u32]
+    let short_src = Vec.filled<u32>(255u64, 0u32)
+    let short_dst = Vec.filled<u32>(255u64, 0xCAFE_BABEu32)
+
+    assert render_frame(src, mut dst, short_params, mut state) == 0i32
+    assert render_frame(src, mut dst, valid_params, mut short_state) == 0i32
+    assert render_frame(short_src, mut dst, valid_params, mut state) == 0i32
+    assert render_frame(src, mut short_dst, valid_params, mut state) == 0i32
+
+    // Buffers remain completely untouched.
+    assert dst[0] == 0xDEAD_BEEFu32
+    assert dst[255] == 0xDEAD_BEEFu32
+    assert short_dst[0] == 0xCAFE_BABEu32
+    assert state[0] == 0u32
+}
+
+test "render_frame rejects every out-of-range param and preserves dst and state" {
+    let src = Vec.filled<u32>(32u64 * 24u64, 0x00112233u32)
+    let dst = Vec.filled<u32>(32u64 * 24u64, 0xA5A5_A5A5u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+
+    // Helper base: w=32, h=24 -> min_dim=24 -> max pad/rad = 6.
+    let bad_cases: Vec<Vec<u32>> = [
+        [15u32, 24u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [8193u32, 24u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 15u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 8193u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 86_400_001u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 32u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 24u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 16u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 0u32, 99u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 0u32, 401u32, 0u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 0u32, 100u32, 7u32, 0u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 7u32, 0u32, 0u32, 0u32],
+        [32u32, 24u32, 0u32, 0u32, 0u32, 0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 96u32],
+    ]
+
+    for p in bad_cases {
+        assert render_frame(src, mut dst, p, mut state) == 0i32
+    }
+    assert dst[0] == 0xA5A5_A5A5u32
+    assert dst[32u64 * 24u64 - 1u64] == 0xA5A5_A5A5u32
+    assert state[0] == 0u32
+}
+
+test "render_frame rejects malformed clip state and preserves state and dst" {
+    let src = Vec.filled<u32>(16u64 * 16u64, 0x00010203u32)
+    let dst = Vec.filled<u32>(16u64 * 16u64, 0x1234_5678u32)
+    let params: Vec<u32> = [
+        16u32, 16u32, 100u32, 8u32, 8u32, 1u32, 150u32, 2u32, 2u32, 0u32, 0u32, 50u32,
+    ]
+    let bad_states: Vec<Vec<u32>> = [
+        [2u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32],           // non-bool initialized
+        [1u32, 50u32, 0u32, 0u32, 2u32, 0u32, 0u32, 0u32],          // non-bool clicked
+        [0u32, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32],           // uninitialized but clicked
+        [0u32, 10u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32],          // uninitialized non-zero prev_t
+        [1u32, 101u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32],         // prev_t > time_ms
+        [1u32, 50u32, 15u32 * 256u32 + 1u32, 0u32, 0u32, 0u32, 0u32, 0u32], // smooth_x out of range
+        [1u32, 50u32, 0u32, 15u32 * 256u32 + 1u32, 0u32, 0u32, 0u32, 0u32], // smooth_y out of range
+        [1u32, 50u32, 0u32, 0u32, 1u32, 51u32, 4u32, 4u32],         // click_time > prev_t
+        [1u32, 50u32, 0u32, 0u32, 1u32, 50u32, 16u32, 4u32],        // focus_x outside image
+        [1u32, 50u32, 0u32, 0u32, 1u32, 50u32, 4u32, 16u32],        // focus_y outside image
+    ]
+    for st in bad_states {
+        let copy_st = st.clone()
+        assert render_frame(src, mut dst, params, mut copy_st) == 0i32
+        assert std.slice.eq(copy_st, st)
+    }
+    assert dst[0] == 0x1234_5678u32
+}
+
+// ---------------------------------------------------------------------------
+// Exact known pixel, gradient, corner, smoothing, zoom, and overlay tests
+// ---------------------------------------------------------------------------
+
+test "render_frame exact state updates, first-frame click, and smoothing rounding" {
+    let src = Vec.filled<u32>(64u64 * 48u64, pack_rgba(10u32, 20u32, 30u32, 0u32))
+    let dst = Vec.filled<u32>(64u64 * 48u64, 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+
+    // Frame 0: click on first frame with hidden pointer (flags = 2) still updates smooth & click.
+    let p0: Vec<u32> = [64u32, 48u32, 100u32, 10u32, 20u32, 2u32, 200u32, 0u32, 0u32, 0u32, 0u32, 75u32]
+    assert render_frame(src, mut dst, p0, mut state) == 1i32
+    assert state[0] == 1u32
+    assert state[1] == 100u32
+    assert state[2] == 2560u32
+    assert state[3] == 5120u32
+    assert state[4] == 1u32
+    assert state[5] == 100u32
+    assert state[6] == 10u32
+    assert state[7] == 20u32
+    // Hidden pointer suppresses both overlays; every pixel must equal opaque src.
+    assert dst[20u64 * 64u64 + 10u64] == pack_rgba(10u32, 20u32, 30u32, 255u32)
+
+    // Frame 1: pointer moves to (23, 35) with smoothing=65, same timestamp allowed.
+    // smooth_x = (2560*65 + 23*256*35 + 50)/100 = (166400 + 206080 + 50)/100 = 372530/100 = 3725
+    // smooth_y = (5120*65 + 35*256*35 + 50)/100 = (332800 + 313600 + 50)/100 = 646450/100 = 6464
+    let p1: Vec<u32> = [64u32, 48u32, 100u32, 23u32, 35u32, 0u32, 200u32, 0u32, 0u32, 0u32, 0u32, 65u32]
+    assert render_frame(src, mut dst, p1, mut state) == 1i32
+    assert state[2] == 3725u32
+    assert state[3] == 6464u32
+    // Prior click remains recorded.
+    assert state[4] == 1u32
+    assert state[5] == 100u32
+    assert state[6] == 10u32
+    assert state[7] == 20u32
+}
+
+test "render_frame exact vertical gradient, rounded corners, and extreme radius edge case" {
+    // Extreme case: w=16, h=16, pad=4, rad=4 -> I=8, row y=4 (v=0) has dist_y=0, dy=4, inset=4 => entire row gradient.
+    let src = Vec.filled<u32>(256u64, pack_rgba(10u32, 200u32, 30u32, 5u32))
+    let dst = Vec.filled<u32>(256u64, 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let top_col = pack_rgba(0u32, 150u32, 255u32, 12u32)
+    let bot_col = pack_rgba(150u32, 0u32, 105u32, 99u32)
+    let params: Vec<u32> = [16u32, 16u32, 0u32, 8u32, 8u32, 0u32, 100u32, 4u32, 4u32, top_col, bot_col, 0u32]
+
+    assert render_frame(src, mut dst, params, mut state) == 1i32
+    // Top row y=0 equals opaque top_col; bottom row y=15 equals opaque bot_col.
+    assert dst[0] == pack_rgba(0u32, 150u32, 255u32, 255u32)
+    assert dst[15u64 * 16u64 + 7u64] == pack_rgba(150u32, 0u32, 105u32, 255u32)
+    // Row y=4 (v=0): gradient r=(0*11+150*4)/15=40, g=(150*11+0*4)/15=110, b=(255*11+105*4)/15=215.
+    let grad_y4 = pack_rgba(40u32, 110u32, 215u32, 255u32)
+    for x in 0u64..16u64 {
+        assert dst[4u64 * 16u64 + x] == grad_y4
+    }
+    // Row y=5 (v=1, dist_y=1, dy=3, max_dx=isqrt(7)=2, inset=2):
+    // pixels x=4,5 (dist_x=0,1) are gradient; pixels x=6..10 (dist_x=2,3) are source!
+    let grad_y5 = pack_rgba(50u32, 100u32, 205u32, 255u32)
+    let opaque_src = pack_rgba(10u32, 200u32, 30u32, 255u32)
+    assert dst[5u64 * 16u64 + 5u64] == grad_y5
+    assert dst[5u64 * 16u64 + 6u64] == opaque_src
+    assert dst[5u64 * 16u64 + 9u64] == opaque_src
+    assert dst[5u64 * 16u64 + 10u64] == grad_y5
+}
+
+test "render_frame exact auto zoom curve at 400 percent without 32-bit overflow and manual override" {
+    let w: u64 = 80u64
+    let h: u64 = 60u64
+    let src = make_pattern_src(w, h)
+    let dst = Vec.filled<u32>(w * h, 0u32)
+    let ref_dst = Vec.filled<u32>(w * h, 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let ref_state = state.clone()
+
+    // Click at t=1000, focus=(40, 30), zoom=400 (max: (400-100)*250^3 = 4.6875e9 > u32::MAX!).
+    let times: Vec<u32> = [1000u32, 1125u32, 1250u32, 2000u32, 2625u32, 2750u32, 3000u32]
+    for idx in 0u64..times.len() {
+        let t = times[idx]
+        let fl: u32 = if idx == 0u64 { 7u32 } else if idx == 6u64 { 13u32 } else { 5u32 }
+        let params: Vec<u32> = [
+            80u32, 60u32, t, 20u32, 15u32, fl, 400u32, 4u32, 6u32,
+            pack_rgba(40u32, 60u32, 120u32, 0u32),
+            pack_rgba(10u32, 20u32, 40u32, 0u32),
+            50u32,
+        ]
+        assert render_frame(src, mut dst, params, mut state) == 1i32
+        assert ref_render_frame(src, mut ref_dst, params, mut ref_state) == 1i32
+        assert std.slice.eq(dst, ref_dst)
+        assert std.slice.eq(state, ref_state)
+    }
+
+    // At t=1250 (idx=2, age=250): z must hit full 400%, so C_x = 20, O_x = 30.
+    // Verify manual zoom at idx=6 (t=3000, flags=13=show|auto|manual) focused on raw (20, 15).
+    // At (20,15) with z=400: C_x=20, O_x=clamp(20-10,0,60)=10; C_y=15, O_y=clamp(15-7,0,45)=8.
+    // Output pixel (4, 4) (inside inner rect? dist=0 < r=6 => gradient; test center (40, 30) outside cursor).
+    // Verify cursor center at t=3000 is white #FFFFFF.
+    let cur_x = project_coord((state[2] / 256u32).to_u64(), 10u64, 72u64, 20u64, 4u64)
+    let cur_y = project_coord((state[3] / 256u32).to_u64(), 8u64, 52u64, 15u64, 4u64)
+    if cur_x >= 0i64 && cur_x < 80i64 && cur_y >= 0i64 && cur_y < 60i64 {
+        assert dst[cur_y.to_u64() * w + cur_x.to_u64()] == COLOR_CURSOR_FILL
+    }
+}
+
+test "render_frame click ring, cursor layering, and signed floor projection outside crop" {
+    // Verify signed mathematical floor for negative delta:
+    // pad=4, O=20, I=56, C=32, q=19 => delta=-1 => floor(-56 / 32) = -2 => proj = 4 + (-2) = 2.
+    assert project_coord(19u64, 20u64, 56u64, 32u64, 4u64) == 2i64
+    // q=19 with exact multiple: delta=-1, I=64, C=32 => floor(-64/32) = -2 => 4 - 2 = 2.
+    assert project_coord(19u64, 20u64, 64u64, 32u64, 4u64) == 2i64
+
+    // Frame with click at (30, 30), manual zoom centered at (50, 30) so focus projects near left margin.
+    let w: u64 = 64u64
+    let h: u64 = 64u64
+    let src = Vec.filled<u32>(w * h, pack_rgba(5u32, 5u32, 5u32, 0u32))
+    let dst = Vec.filled<u32>(w * h, 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+
+    // Frame 0: click at (32, 32) at t=0, show pointer -> age=0 -> ring R=10, cursor at (32, 32).
+    let p0: Vec<u32> = [64u32, 64u32, 0u32, 32u32, 32u32, 3u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    assert render_frame(src, mut dst, p0, mut state) == 1i32
+    // Center (32,32): d2=0 <= 36 -> white cursor fill.
+    assert dst[32u64 * 64u64 + 32u64] == COLOR_CURSOR_FILL
+    // Distance 6 (38,32): d2=36 <= 36 -> white cursor fill.
+    assert dst[32u64 * 64u64 + 38u64] == COLOR_CURSOR_FILL
+    // Distance 7 (39,32): d2=49 (36 < 49 <= 64) -> dark border #182335.
+    assert dst[32u64 * 64u64 + 39u64] == COLOR_CURSOR_BORDER
+    // Distance 8 (40,32): d2=64 -> both ring (R-2)^2=64 AND cursor border <=64!
+    // Cursor is drawn AFTER ring, so cursor border #182335 MUST overwrite ring #FFAC44!
+    assert dst[32u64 * 64u64 + 40u64] == COLOR_CURSOR_BORDER
+    // Distance 9 (41,32): d2=81 (64 <= 81 <= 100, outside cursor) -> click ring #FFAC44!
+    assert dst[32u64 * 64u64 + 41u64] == COLOR_CLICK_RING
+    // Distance 10 (42,32): d2=100 <= 100 -> click ring #FFAC44!
+    assert dst[32u64 * 64u64 + 42u64] == COLOR_CLICK_RING
+    // Distance 11 (43,32): d2=121 -> untouched opaque src.
+    assert dst[32u64 * 64u64 + 43u64] == pack_rgba(5u32, 5u32, 5u32, 255u32)
+
+    // Frame 1 at t=399 (age=399 < 400 -> R=10+399/16=34): ring STILL drawn at distance 34.
+    let p1: Vec<u32> = [64u32, 64u64.to_u32(), 399u32, 0u32, 0u32, 1u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    assert render_frame(src, mut dst, p1, mut state) == 1i32
+    // Wait: (32 + 31 = 63, 32): d2 = 31^2 = 961 < 32^2 = 1024; check (32 + 24 = 56, 32 + 24 = 56): d2 = 1152 in [1024, 1156].
+    assert dst[56u64 * 64u64 + 56u64] == COLOR_CLICK_RING
+
+    // Frame 2 at t=400 (age=400 -> ring MUST disappear!).
+    let p2: Vec<u32> = [64u32, 64u32, 400u32, 0u32, 0u32, 1u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    assert render_frame(src, mut dst, p2, mut state) == 1i32
+    assert dst[56u64 * 64u64 + 56u64] == pack_rgba(5u32, 5u32, 5u32, 255u32)
+}
+
+test "optimized render_frame matches scalar reference across zooms, padding, radii, and overlays" {
+    // Exercise small, non-power-of-two, and >8192-pixel frames (hitting BOTH gather_opaque_win8192 and gather_opaque_tail!).
+    let dims: Vec<(u32, u32)> = [
+        (16u32, 16u32),
+        (37u32, 29u32),
+        (128u32, 96u32), // 12288 pixels > GATHER_WIN_LEN (8192): exercises win8192 + tail + row reuse!
+    ]
+    for dim in dims {
+        let w_u = dim.0
+        let h_u = dim.1
+        let w = w_u.to_u64()
+        let h = h_u.to_u64()
+        let src = make_pattern_src(w, h)
+        let dst = Vec.filled<u32>(w * h, 0u32)
+        let ref_dst = Vec.filled<u32>(w * h, 0u32)
+        let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let ref_state = state.clone()
+
+        let max_pr = std.num.min(w_u, h_u) / 4u32
+        let bg_top = pack_rgba(0x46u32, 0x57u32, 0xBAu32, 0x12u32)
+        let bg_bot = pack_rgba(0x18u32, 0x15u32, 0x31u32, 0x34u32)
+
+        // 12-frame sequence covering identity, padded, max radius, click, auto-zoom ramp/hold/exit, manual override, off-crop cursor.
+        for step in 0u32..12u32 {
+            let t = step * 180u32
+            let px = (step * 17u32 + 3u32) % w_u
+            let py = (step * 13u32 + 5u32) % h_u
+            let flags: u32 = match step {
+                0u32 => 1u32,
+                1u32 => 7u32,  // show + click + auto
+                2u32 => 5u32,  // auto ramp-in
+                3u32 => 5u32,  // auto hold
+                4u32 => 13u32, // manual override over auto
+                5u32 => 4u32,  // hidden pointer + auto
+                6u32 => 9u32,  // show + manual
+                7u32 => 5u32,  // auto hold
+                8u32 => 5u32,  // auto ramp-out
+                9u32 => 5u32,  // auto ended
+                10u32 => 3u32, // new click without auto
+                _ => 15u32,    // all flags
+            }
+            let zoom_p: u32 = match step % 4u32 {
+                0u32 => 100u32,
+                1u32 => 175u32,
+                2u32 => 250u32,
+                _ => 400u32,
+            }
+            let pad_p: u32 = if step == 0u32 { 0u32 } else if step == 4u32 { max_pr } else { max_pr / 2u32 }
+            let rad_p: u32 = if step == 0u32 { 0u32 } else if step == 4u32 { max_pr } else { max_pr / 2u32 + 1u32 }
+            let rad_clamped = std.num.min(rad_p, max_pr)
+            let smooth_p: u32 = (step * 9u32) % 96u32
+
+            let params: Vec<u32> = [
+                w_u, h_u, t, px, py, flags, zoom_p, pad_p, rad_clamped, bg_top, bg_bot, smooth_p,
+            ]
+            assert render_frame(src, mut dst, params, mut state) == 1i32
+            assert ref_render_frame(src, mut ref_dst, params, mut ref_state) == 1i32
+            assert std.slice.eq(dst, ref_dst)
+            assert std.slice.eq(state, ref_state)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// suggest_zooms tests
+// ---------------------------------------------------------------------------
+
+test "suggest_zooms rejects malformed lengths, ranges, sorting, and overlaps without mutating out" {
+    let valid_clicks: Vec<u32> = [1000u32, 500_000u32, 500_000u32]
+    let empty: Vec<u32> = []
+    let out = Vec.filled<u32>(16u64, 0xBEEF_CAFEu32)
+
+    // Bad duration (0 and > 86_400_000).
+    assert suggest_zooms(valid_clicks, empty, mut out, 0u32) == -1i32
+    assert suggest_zooms(valid_clicks, empty, mut out, 86_400_001u32) == -1i32
+    // Bad clicks length (not multiple of 3) and reserved length (not multiple of 2).
+    let bad_c_len: Vec<u32> = [1000u32, 500u32]
+    let bad_r_len: Vec<u32> = [1000u32, 2000u32, 3000u32]
+    assert suggest_zooms(bad_c_len, empty, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(valid_clicks, bad_r_len, mut out, 10_000u32) == -1i32
+    // Insufficient output capacity (need >= 4 * num_clicks).
+    let small_out = Vec.filled<u32>(3u64, 0x1111_1111u32)
+    assert suggest_zooms(valid_clicks, empty, mut small_out, 10_000u32) == -1i32
+    assert small_out[0] == 0x1111_1111u32
+
+    // Click time >= duration, x > 1_000_000, y > 1_000_000, unsorted clicks.
+    let c_at_dur: Vec<u32> = [10_000u32, 0u32, 0u32]
+    let c_bad_x: Vec<u32> = [1000u32, 1_000_001u32, 0u32]
+    let c_bad_y: Vec<u32> = [1000u32, 0u32, 1_000_001u32]
+    let c_unsorted: Vec<u32> = [2000u32, 0u32, 0u32, 1999u32, 0u32, 0u32]
+    assert suggest_zooms(c_at_dur, empty, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(c_bad_x, empty, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(c_bad_y, empty, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(c_unsorted, empty, mut out, 10_000u32) == -1i32
+
+    // Bad reserved: start == end, start > end, end > duration, overlapping reserved.
+    let r_zero: Vec<u32> = [500u32, 500u32]
+    let r_rev: Vec<u32> = [600u32, 500u32]
+    let r_over_dur: Vec<u32> = [500u32, 10_001u32]
+    let r_overlap: Vec<u32> = [500u32, 1500u32, 1499u32, 2000u32]
+    assert suggest_zooms(valid_clicks, r_zero, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(valid_clicks, r_rev, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(valid_clicks, r_over_dur, mut out, 10_000u32) == -1i32
+    assert suggest_zooms(valid_clicks, r_overlap, mut out, 10_000u32) == -1i32
+    // Even with zero clicks, malformed reserved must return -1.
+    assert suggest_zooms(empty, r_overlap, mut out, 10_000u32) == -1i32
+
+    // Output buffer never mutated on any invalid call.
+    assert out[0] == 0xBEEF_CAFEu32
+    assert out[15] == 0xBEEF_CAFEu32
+
+    // Zero clicks with valid touching disjoint reserved returns 0.
+    let r_touch: Vec<u32> = [1000u32, 2000u32, 2000u32, 3000u32]
+    assert suggest_zooms(empty, r_touch, mut out, 10_000u32) == 0i32
+}
+
+test "suggest_zooms merging on exact 2500ms boundary vs splitting at 2501ms" {
+    let empty: Vec<u32> = []
+    let out = Vec.filled<u32>(16u64, 0u32)
+
+    // Gap == 2500ms merges; first click focus is kept.
+    // f=4000, l=6500 -> start=3000, end=7000, delay=500 -> [3500, 7500].
+    let merged_clicks: Vec<u32> = [
+        4000u32, 111_000u32, 222_000u32,
+        6500u32, 999_000u32, 888_000u32,
+    ]
+    assert suggest_zooms(merged_clicks, empty, mut out, 20_000u32) == 1i32
+    assert out[0] == 3500u32
+    assert out[1] == 7500u32
+    assert out[2] == 111_000u32
+    assert out[3] == 222_000u32
+
+    // Gap == 2501ms splits into two disjoint regions.
+    // Cluster 1: f=l=4000 -> [3500, 5000].
+    // Cluster 2: f=l=6501 -> start=5501, end=7001, delay=500 -> [6001, 7501].
+    let split_clicks: Vec<u32> = [
+        4000u32, 100_000u32, 200_000u32,
+        6501u32, 300_000u32, 400_000u32,
+    ]
+    assert suggest_zooms(split_clicks, empty, mut out, 20_000u32) == 2i32
+    assert out[0] == 3500u32
+    assert out[1] == 5000u32
+    assert out[2] == 100_000u32
+    assert out[3] == 200_000u32
+    assert out[4] == 6001u32
+    assert out[5] == 7501u32
+    assert out[6] == 300_000u32
+    assert out[7] == 400_000u32
+
+    // Chained 3 clicks (gaps 2000ms and 2500ms) merge into 1 cluster.
+    let chain_clicks: Vec<u32> = [
+        2000u32, 50_000u32, 60_000u32,
+        4000u32, 70_000u32, 80_000u32,
+        6500u32, 90_000u32, 95_000u32,
+    ]
+    assert suggest_zooms(chain_clicks, empty, mut out, 20_000u32) == 1i32
+    assert out[0] == 1500u32
+    assert out[1] == 7500u32
+    assert out[2] == 50_000u32
+    assert out[3] == 60_000u32
+}
+
+test "suggest_zooms early click and delay limited by clip end" {
+    let empty: Vec<u32> = []
+    let out = Vec.filled<u32>(16u64, 0u32)
+
+    // Early click f=200: start=0, end=700, lead_slack=max(0, 200-0-500)=0 => delay=0 => [0, 700].
+    let early1: Vec<u32> = [200u32, 10_000u32, 20_000u32]
+    assert suggest_zooms(early1, empty, mut out, 10_000u32) == 1i32
+    assert out[0] == 0u32
+    assert out[1] == 700u32
+
+    // Partial early click f=700: start=0, end=1200, lead_slack=200 => delay=200 => [200, 1400].
+    let early2: Vec<u32> = [700u32, 10_000u32, 20_000u32]
+    assert suggest_zooms(early2, empty, mut out, 10_000u32) == 1i32
+    assert out[0] == 200u32
+    assert out[1] == 1400u32
+
+    // Delay limited by clip end: duration=10_000, f=l=9300 -> start=8300, end=9800,
+    // lead_slack=500, right_slack=200 => delay=200 => [8500, 10000].
+    let late1: Vec<u32> = [9300u32, 400_000u32, 600_000u32]
+    assert suggest_zooms(late1, empty, mut out, 10_000u32) == 1i32
+    assert out[0] == 8500u32
+    assert out[1] == 10_000u32
+
+    // Very late click f=l=9800: start=8800, end=min(10000, 10300)=10000, right_slack=0 => [8800, 10000].
+    let late2: Vec<u32> = [9800u32, 400_000u32, 600_000u32]
+    assert suggest_zooms(late2, empty, mut out, 10_000u32) == 1i32
+    assert out[0] == 8800u32
+    assert out[1] == 10_000u32
+}
+
+test "suggest_zooms manual reserved conflicts, exact boundaries, and O(N+M) matches reference" {
+    // Reserved [2000, 3000) and [9000, 10000).
+    let reserved: Vec<u32> = [2000u32, 3000u32, 9000u32, 10_000u32]
+    // Clicks:
+    //   c0=1999 (just before [2000,3000): l < a -> OK! hi=2000, start=999, end=2000, delay=0 -> [999, 2000])
+    //   c1=5000 (spanning? no, gap from 1999 is 3001 > 2500 -> separate!)
+    //   Wait: test exact boundary clicks in separate calls first.
+    let out = Vec.filled<u32>(32u64, 0u32)
+
+    // Click at a=2000 conflicts (f < b && l >= a => 2000 < 3000 && 2000 >= 2000).
+    let c_at_a: Vec<u32> = [2000u32, 1u32, 2u32]
+    assert suggest_zooms(c_at_a, reserved, mut out, 15_000u32) == 0i32
+
+    // Click at b-1=2999 conflicts.
+    let c_at_bm1: Vec<u32> = [2999u32, 1u32, 2u32]
+    assert suggest_zooms(c_at_bm1, reserved, mut out, 15_000u32) == 0i32
+
+    // Click at b=3000 does NOT conflict (3000 < 3000 is false); lo=3000, start=3000, end=3500, lead_slack=0, delay=0 -> [3000, 3500].
+    let c_at_b: Vec<u32> = [3000u32, 10u32, 20u32]
+    assert suggest_zooms(c_at_b, reserved, mut out, 15_000u32) == 1i32
+    assert out[0] == 3000u32
+    assert out[1] == 3500u32
+
+    // Cluster spanning across reserved [2000, 3000): clicks at 1500 and 3500 (gap 2000 <= 2500) -> SKIPPED!
+    let c_span: Vec<u32> = [1500u32, 1u32, 1u32, 3500u32, 2u32, 2u32]
+    assert suggest_zooms(c_span, reserved, mut out, 15_000u32) == 0i32
+
+    // Complex multi-cluster + multi-reserved scenario compared against O(N*M) reference oracle.
+    let complex_clicks: Vec<u32> = [
+        400u32, 100u32, 200u32,
+        1500u32, 110u32, 210u32,  // merges with 400 -> [400, 1500], before [2000, 3000) -> hi=2000
+        4500u32, 300u32, 400u32,  // conflicts with [4200, 4800)
+        7500u32, 500u32, 600u32,
+        9900u32, 550u32, 650u32,  // merges with 7500 (gap 2400) -> [7500, 9900], spans [8000, 8500) -> SKIP
+        13_000u32, 700u32, 800u32, // between [8000,8500) and [13_800, 14_000) -> hi=13800, right_slack=300 -> delay=300
+        16_000u32, 900u32, 950u32, // near end of clip 16_600 -> right_slack=100 -> delay=100
+    ]
+    let complex_res: Vec<u32> = [
+        2000u32, 3000u32,
+        4200u32, 4800u32,
+        8000u32, 8500u32,
+        13_800u32, 14_000u32,
+    ]
+    let fast_out = Vec.filled<u32>(32u64, 0u32)
+    let ref_out = Vec.filled<u32>(32u64, 0u32)
+    let n_fast = suggest_zooms(complex_clicks, complex_res, mut fast_out, 16_600u32)
+    let n_ref = ref_suggest_zooms(complex_clicks, complex_res, mut ref_out, 16_600u32)
+    assert n_fast == n_ref
+    assert n_fast == 3i32
+    assert std.slice.eq(fast_out, ref_out)
+    // Verify exact values:
+    // Region 0: [400, 1500], lo=0, hi=2000 -> start=0, end=2000, delay=0 -> [0, 2000].
+    assert fast_out[0] == 0u32
+    assert fast_out[1] == 2000u32
+    // Region 1: [13000, 13000], lo=8500, hi=13800 -> start=12000, end=13500, delay=min(500,500,300)=300 -> [12300, 13800].
+    assert fast_out[4] == 12_300u32
+    assert fast_out[5] == 13_800u32
+    // Region 2: [16000, 16000], lo=14000, hi=16600 -> start=15000, end=16500, delay=min(500,500,100)=100 -> [15100, 16600].
+    assert fast_out[8] == 15_100u32
+    assert fast_out[9] == 16_600u32
+}
+
+/// Deterministic PRNG step for seeded differential testing.
+@overflow(wrap)
+priv fn next_rng(mut s: u64) -> u64 {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64
+    s
+}
+
+test "seeded differential fuzz: render_frame and suggest_zooms match scalar references" (seed: u64) {
+    let rng: u64 = seed + 0x9E37_79B9_7F4A_7C15u64
+
+    // 1. Differential render_frame over a 6-frame clip with randomized geometry, zoom, pad, rad, and flags.
+    let w_u = (16u64 + (next_rng(mut rng) >> 32u64) % 97u64).to_u32()
+    let h_u = (16u64 + (next_rng(mut rng) >> 32u64) % 97u64).to_u32()
+    let w = w_u.to_u64()
+    let h = h_u.to_u64()
+    let max_pr = (std.num.min(w_u, h_u) / 4u32).to_u64()
+    let src = make_pattern_src(w, h)
+    let dst = Vec.filled<u32>(w * h, 0u32)
+    let ref_dst = Vec.filled<u32>(w * h, 0u32)
+    let st: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let ref_st = st.clone()
+    let t: u32 = 0u32
+
+    for _step in 0u64..6u64 {
+        t += ((next_rng(mut rng) >> 32u64) % 450u64).to_u32()
+        let px = ((next_rng(mut rng) >> 32u64) % w).to_u32()
+        let py = ((next_rng(mut rng) >> 32u64) % h).to_u32()
+        let fl = ((next_rng(mut rng) >> 32u64) % 16u64).to_u32()
+        let zm = (100u64 + (next_rng(mut rng) >> 32u64) % 301u64).to_u32()
+        let pad = ((next_rng(mut rng) >> 32u64) % (max_pr + 1u64)).to_u32()
+        let rad = ((next_rng(mut rng) >> 32u64) % (max_pr + 1u64)).to_u32()
+        let top = (next_rng(mut rng) >> 32u64).to_u32()
+        let bot = (next_rng(mut rng) >> 32u64).to_u32()
+        let sm = ((next_rng(mut rng) >> 32u64) % 96u64).to_u32()
+        let params: Vec<u32> = [w_u, h_u, t, px, py, fl, zm, pad, rad, top, bot, sm]
+
+        assert render_frame(src, mut dst, params, mut st) == 1i32
+        assert ref_render_frame(src, mut ref_dst, params, mut ref_st) == 1i32
+        assert std.slice.eq(dst, ref_dst)
+        assert std.slice.eq(st, ref_st)
+    }
+
+    // 2. Differential suggest_zooms over randomized sorted clicks and disjoint reserved spans.
+    let dur = (2000u64 + (next_rng(mut rng) >> 32u64) % 40_000u64).to_u32()
+    let clicks: Vec<u32> = []
+    let ct: u64 = (next_rng(mut rng) >> 32u64) % 800u64
+    let n_clicks = 1u64 + (next_rng(mut rng) >> 32u64) % 18u64
+    for _i in 0u64..n_clicks {
+        if ct >= dur.to_u64() {
+            break
+        }
+        let cx = ((next_rng(mut rng) >> 32u64) % 1_000_001u64).to_u32()
+        let cy = ((next_rng(mut rng) >> 32u64) % 1_000_001u64).to_u32()
+        clicks.push(ct.to_u32())
+        clicks.push(cx)
+        clicks.push(cy)
+        // Bias gaps to frequently hit near the 2500ms merge/split boundary.
+        let r_gap = (next_rng(mut rng) >> 32u64) % 5u64
+        let step_ms: u64 = match r_gap {
+            0u64 => 0u64,
+            1u64 => 2500u64,
+            2u64 => 2501u64,
+            3u64 => (next_rng(mut rng) >> 32u64) % 2500u64,
+            _ => 2501u64 + (next_rng(mut rng) >> 32u64) % 2000u64,
+        }
+        ct += step_ms
+    }
+
+    let reserved: Vec<u32> = []
+    let rt: u64 = (next_rng(mut rng) >> 32u64) % 1500u64
+    let n_res = (next_rng(mut rng) >> 32u64) % 8u64
+    for _j in 0u64..n_res {
+        let span = 1u64 + (next_rng(mut rng) >> 32u64) % 2500u64
+        if rt + span > dur.to_u64() {
+            break
+        }
+        reserved.push(rt.to_u32())
+        reserved.push((rt + span).to_u32())
+        rt += span + (next_rng(mut rng) >> 32u64) % 3000u64
+    }
+
+    let out_cap = (clicks.len() / 3u64) * 4u64
+    let out_fast = Vec.filled<u32>(out_cap, 0u32)
+    let out_ref = Vec.filled<u32>(out_cap, 0u32)
+    let nf = suggest_zooms(clicks, reserved, mut out_fast, dur)
+    let nr = ref_suggest_zooms(clicks, reserved, mut out_ref, dur)
+    assert nf == nr
+    assert nf >= 0i32
+    assert std.slice.eq(out_fast, out_ref)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_call(
+    src: [u32],
+    mut dst: [u32],
+    params: [u32],
+    mut state: [u32],
+) -> i32 {
+    render_frame_impl(src, mut dst, params, mut state)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_suggest_call(
+    clicks: [u32],
+    reserved: [u32],
+    mut out: [u32],
+    duration: u32,
+) -> i32 {
+    suggest_zooms_impl(clicks, reserved, mut out, duration)
+}
+
+test "render_frame and suggest_zooms perform zero heap allocations on hot paths" {
+    // Exercise both identity path and scaled stack-LUT tiers (<=256 and >256..<=2048).
+    let w_u: u32 = 320u32
+    let h_u: u32 = 180u32
+    let src = make_pattern_src(w_u.to_u64(), h_u.to_u64())
+    let dst = Vec.filled<u32>(w_u.to_u64() * h_u.to_u64(), 0u32)
+    let state: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+
+    let p_id: Vec<u32> = [w_u, h_u, 0u32, 100u32, 80u32, 3u32, 100u32, 0u32, 0u32, 0u32, 0u32, 50u32]
+    assert zero_alloc_render_call(src, mut dst, p_id, mut state) == 1i32
+
+    // Scaled tier (>256 -> compose_scaled_2048) with padding, radius, auto-zoom, and overlays.
+    let p_scaled: Vec<u32> = [
+        w_u, h_u, 250u32, 160u32, 90u32, 5u32, 175u32, 16u32, 12u32,
+        pack_rgba(0x46u32, 0x57u32, 0xBAu32, 0u32),
+        pack_rgba(0x18u32, 0x15u32, 0x31u32, 0u32),
+        65u32,
+    ]
+    assert zero_alloc_render_call(src, mut dst, p_scaled, mut state) == 1i32
+
+    // Also confirm <=256 tier exercises zero heap allocations.
+    let small_src = make_pattern_src(64u64, 64u64)
+    let small_dst = Vec.filled<u32>(64u64 * 64u64, 0u32)
+    let small_st: Vec<u32> = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let p_small: Vec<u32> = [64u32, 64u32, 100u32, 32u32, 32u32, 9u32, 200u32, 8u32, 6u32, 0u32, 0u32, 50u32]
+    assert zero_alloc_render_call(small_src, mut small_dst, p_small, mut small_st) == 1i32
+
+    let clicks: Vec<u32> = [500u32, 100_000u32, 200_000u32, 4000u32, 300_000u32, 400_000u32]
+    let reserved: Vec<u32> = [2000u32, 3000u32]
+    let out = Vec.filled<u32>(8u64, 0u32)
+    assert zero_alloc_suggest_call(clicks, reserved, mut out, 10_000u32) == 2i32
+}
