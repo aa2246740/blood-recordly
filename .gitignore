@@ -15,3 +15,4 @@ target/
 *.m4a
 *.webm
 *.duojing
+/examples/demo/trace.csv
