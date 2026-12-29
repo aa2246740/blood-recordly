@@ -76,3 +76,9 @@ python3 bench/zoom_bench.py --quick  # 本地烟雾：2 轮、每轮 3 次、较
 - `.build/bench-summary.json`：精简脱敏摘要（体积控制在 `<= 4KB`，不含本机绝对路径与私有信息），包含三类负载每轮原始耗时、中位数、`p95`、速度比、校验和与通过计数，便于直接附带在云端验收结论中。
 - `.build/bench_e2e/`：端到端基准生成的合成源视频、`trace.csv`、`project.json` 与最后一轮成片。
 - `.build/zoom-summary.json`：`zoom_bench.py` 的精简摘要（小于 1KB），含 `calls_per_round`、按整轮总时间摊到每次调用的纳秒样本、中位数、输入/输出计数与校验和。
+
+## 不重新跑视频也能核算结果
+
+在同一版本上依次运行 `make bench`、`python3 bench/zoom_bench.py` 和 `python3 baseline/run.py`，然后执行 `python3 bench/compare.py`。也可以把三份摘要放到一个目录，直接把目录传给脚本。
+
+脚本检查输出是否匹配、两端加载的库、配对顺序、已记录的整轮中位数和分组速度倍数。单帧中位数取自逐帧样本，无法单靠整轮总时间推算。耗时降幅用两版中位数之差除以较慢一版的中位数。差距小于 3% 或者中位数较小的一方在整轮中没有赢得过半，摘要会标成耗时接近。这只是阅读结果的经验规则。
