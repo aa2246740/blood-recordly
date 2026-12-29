@@ -22,6 +22,9 @@ struct ShuangJingApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("悬浮录制条") { model.toggleFloatingLaunchBar() }
+                    .disabled(model.showExport || model.recorder.isActive)
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("新建录制") { model.leaveEditor() }
                     .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("n", modifiers: [.command])
@@ -57,9 +60,9 @@ struct ShuangJingApp: App {
             }
         }
 
-        // 录制期间在菜单栏常驻一个小图标，主窗口被挡住时也能随时停止
-        MenuBarExtra(isInserted: Binding(get: { model.recorder.isActive }, set: { _ in })) {
-            RecordingMenu(recorder: model.recorder) { model.revealWindow?() }
+        // 始终常驻 macOS 顶部状态栏，随时呼出悬浮录制条、快速开录或停止录制
+        MenuBarExtra {
+            RecordingMenu(model: model, recorder: model.recorder)
         } label: {
             RecordingMenuLabel(recorder: model.recorder)
         }
@@ -78,7 +81,7 @@ private struct RecordingMenuLabel: View {
             // 实时计时已由底部悬浮条显示，菜单栏只保留轻量图标。
             Image(systemName: "record.circle.fill")
         case .countdown(let n):
-            Text("metal-rec \(n)")
+            Text("\(n)")
         default:
             Image(systemName: "record.circle")
         }
@@ -86,22 +89,50 @@ private struct RecordingMenuLabel: View {
 }
 
 private struct RecordingMenu: View {
+    @ObservedObject var model: AppModel
     @ObservedObject var recorder: ScreenRecorder
-    let showWindow: () -> Void
 
     var body: some View {
         switch recorder.phase {
         case .recording:
             Button("停止录制并打开编辑器") { recorder.stop() }
+            Button("显示录制悬浮条") { model.showRecordingControls() }
+            Divider()
+            Button("取消录制（保留原视频）") {
+                model.hud.cancelled = true
+                recorder.stop()
+            }
         case .countdown, .preparing:
             Button("取消录制") { recorder.cancelPending() }
         case .finishing:
             Text("正在保存录制…")
         default:
-            Text("metal-rec")
+            Button(model.floatingBarVisible ? "隐藏桌面悬浮录制条" : "显示桌面悬浮录制条") {
+                model.toggleFloatingLaunchBar()
+            }
+            Button("立即录制（\(model.captureSourceName)）") {
+                model.startCurrentCapture(fromFloatingBar: true)
+            }
+            Button("框选区域录制…") {
+                model.pickRegion(returnToFloatingBar: true)
+            }
+            Divider()
+            Button("打开选源与工作台") { model.openStudioWindow() }
+            Button("打开内置示例工程") { model.openDemo() }
+            Button("导入视频…") { model.chooseVideo() }
+            let recents = AppFiles.recents
+            if !recents.isEmpty {
+                Menu("最近工程") {
+                    ForEach(recents, id: \.path) { url in
+                        Button(url.deletingPathExtension().lastPathComponent) {
+                            model.openProject(url)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("退出 metal-rec") { NSApp.terminate(nil) }
         }
-        Divider()
-        Button("显示主窗口", action: showWindow)
     }
 }
 
@@ -144,18 +175,32 @@ struct RootView: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var model: AppModel?
     private var pendingURL: URL?
+    private var initializedFloatingBar = false
     var openWindow: OpenWindowAction?
 
     func attach(_ model: AppModel) {
         self.model = model
         model.revealWindow = { [weak self] in
-            // Window 使用固定 id，已打开时将它带到前台，关闭后重新创建。
             self?.openWindow?(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
+        model.hideMainWindow = {
+            for win in NSApp.windows where win.canBecomeMain && win.isVisible {
+                win.orderOut(nil)
+            }
+        }
         if let url = pendingURL {
             pendingURL = nil
+            initializedFloatingBar = true
             open(url)
+            return
+        }
+        // 首次启动直接呼出桌面底部悬浮录制小条，不让大窗口遮挡桌面演示内容。
+        if !initializedFloatingBar && model.project == nil && !model.recorder.isActive {
+            initializedFloatingBar = true
+            DispatchQueue.main.async {
+                model.showFloatingLaunchBar()
+            }
         }
     }
 
@@ -210,13 +255,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
-    /// 录制中关掉窗口不退出应用（菜单栏仍可停止），否则录制会丢失。
+    /// 常驻顶部状态栏：关闭主窗口不退出应用，随时可从状态栏呼出悬浮录制条或退出。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !(model?.recorder.isActive ?? false)
+        false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { openWindow?(id: "main") }
+        if !flag {
+            if let model, model.project == nil, !model.recorder.isActive {
+                model.showFloatingLaunchBar()
+            } else {
+                openWindow?(id: "main")
+            }
+        }
         return true
     }
 }
