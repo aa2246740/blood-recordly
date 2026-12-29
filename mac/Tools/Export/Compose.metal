@@ -145,15 +145,12 @@ kernel void compose_nv12(
         float3 background = mix(params.top.rgb, params.bottom.rgb, point.y / params.size.y);
         if (alpha < 1.0f) {
             if (wallpaper.get_width() > 1) {
-                float2 imageSize = float2(wallpaper.get_width(), wallpaper.get_height());
-                float2 ratio = params.size / imageSize;
-                float2 loc = (point / params.size - 0.5f) * ratio / max(ratio.x, ratio.y) + 0.5f;
-                background = wallpaper.sample(linearSampler, loc).rgb;
+                background = wallpaper.sample(linearSampler, point / params.size).rgb;
             }
             float blur = max(1.0f, params.size.x * 0.018f);
             float2 distance = abs(point - params.size * 0.5f - float2(0, blur * 0.4f)) - halfSize + params.radius;
             float outside = max(0.0f, length(max(distance, 0.0f)) - params.radius);
-            background *= 1.0f - params.shadow * exp(-outside * outside / (blur * blur));
+            background *= 1.0f - 0.5f * params.shadow * exp(-outside * outside / (blur * blur));
         }
         color = mix(background, color, alpha);
         if (cursorNearby || ringNearby) {

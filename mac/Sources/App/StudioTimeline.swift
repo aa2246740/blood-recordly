@@ -86,6 +86,9 @@ struct StudioTimeline: View {
 
     private func scrub(_ scale: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("tracks")).onChanged { value in
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
             model.playback.seek(value.location.x / scale)
         }
     }

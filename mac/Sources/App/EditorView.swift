@@ -3,6 +3,7 @@ import SwiftUI
 struct EditorView: View {
     @ObservedObject var model: AppModel
     @ViewState private var keyMonitor: Any?
+    @ViewState private var hostWindow: NSWindow?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,14 +24,20 @@ struct EditorView: View {
                 }
             }
         }
+        .background(EditorWindowReader { hostWindow = $0 })
         .onAppear {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard !model.showExport, event.window?.attachedSheet == nil,
-                      !(event.window?.firstResponder is NSTextView),
+                guard !model.showExport, model.alert == nil,
+                      NSApp.modalWindow == nil,
+                      let window = hostWindow, event.window === window,
+                      window.attachedSheet == nil,
+                      !(window.firstResponder is NSTextView),
                       event.modifierFlags.intersection([.option, .control, .command]).isEmpty else { return event }
                 switch event.keyCode {
-                case 49: model.playback.toggle()
-                case 6: model.addBlock(caption: false)
+                case 49:
+                    if !event.isARepeat { model.playback.toggle() }
+                case 6:
+                    if !event.isARepeat { model.addBlock(caption: false) }
                 case 51, 117: model.removeSelection()
                 case 53: model.selection = nil
                 case 123: model.playback.seek(model.playback.position - 1 / model.sourceFPS)
@@ -120,5 +127,30 @@ private struct Transport: View {
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
         .frame(height: 52)
+    }
+}
+
+private struct EditorWindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    final class Probe: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe(frame: .zero)
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: Probe, context: Context) {
+        nsView.onWindow = onWindow
+        if let w = nsView.window {
+            DispatchQueue.main.async { onWindow(w) }
+        }
     }
 }

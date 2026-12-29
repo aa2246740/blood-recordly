@@ -158,7 +158,7 @@ build_app() {
   # 临时（ad-hoc）签名，便于系统识别录屏权限；不需要开发者证书
   codesign --force --sign - --timestamp=none "$stage" >/dev/null 2>&1 || echo "  ⚠️ ad-hoc 签名失败（不影响开发运行）"
 
-  rm -rf "$APP"
+  rm -rf "$APP" .build/metal-rec.app
   mv "$stage" "$APP"
   ditto "$APP" .build/metal-rec.app
   rm -rf "$WORK/stage"

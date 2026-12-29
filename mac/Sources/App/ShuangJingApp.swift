@@ -74,12 +74,9 @@ private struct RecordingMenuLabel: View {
     var body: some View {
         switch recorder.phase {
         case .recording:
-            if let start = recorder.startedAt {
-                Label { Text(start, style: .timer).monospacedDigit() } icon: { Image(systemName: "record.circle.fill") }
-                    .labelStyle(.titleAndIcon)
-            } else {
-                Image(systemName: "record.circle.fill")
-            }
+            // macOS 27 下在 MenuBarExtra label 里放 Text(style: .timer) 会触发布局死循环；
+            // 实时计时已由底部悬浮条显示，菜单栏只保留轻量图标。
+            Image(systemName: "record.circle.fill")
         case .countdown(let n):
             Text("metal-rec \(n)")
         default:

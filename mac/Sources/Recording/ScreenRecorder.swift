@@ -253,7 +253,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
     }
 
     static func ownApplication() async throws -> SCRunningApplication? {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         let pid = ProcessInfo.processInfo.processIdentifier
         return content.applications.first { $0.processID == pid }
     }

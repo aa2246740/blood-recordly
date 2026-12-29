@@ -204,9 +204,22 @@ final class AppModel: ObservableObject {
     }
 
     func openDemo() {
-        guard !recorder.isActive, !showExport, confirmLeavingProject(), let file = Bundle.main.url(forResource: "project", withExtension: "json", subdirectory: "demo") else { return }
+        guard !recorder.isActive, !showExport, confirmLeavingProject(),
+              let bundleProject = Bundle.main.url(forResource: "project", withExtension: "json", subdirectory: "demo") else { return }
         do {
-            adopt(try StudioProject.load(from: file), file: nil)
+            let fm = FileManager.default
+            let srcDir = bundleProject.deletingLastPathComponent()
+            let dstDir = AppFiles.recordingsFolder.appendingPathComponent("示例工程", isDirectory: true)
+            try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
+            for name in ["project.json", "trace.csv", "screen.mp4", "webcam.mov"] {
+                let src = srcDir.appendingPathComponent(name)
+                let dst = dstDir.appendingPathComponent(name)
+                if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                    try fm.copyItem(at: src, to: dst)
+                }
+            }
+            let localProject = dstDir.appendingPathComponent("project.json")
+            adopt(try StudioProject.load(from: fm.fileExists(atPath: localProject.path) ? localProject : bundleProject), file: nil)
             saved = project
             dirty = false
         } catch { alert = error.localizedDescription }

@@ -1,7 +1,9 @@
+import CoreGraphics
 import CoreText
 import CryptoKit
 import Foundation
-import MetalKit
+import ImageIO
+import Metal
 import Vision
 
 private typealias Vector = SIMD2<Float>
@@ -231,7 +233,7 @@ final class Compositor {
         self.cache = cache
         self.placeholder = placeholder
         wallpaper = try timeline.project.wallpaperURL.map { url in
-            try MTKTextureLoader(device: device).newTexture(URL: url, options: [.SRGB: false])
+            try Self.loadWallpaper(url: url, timeline: timeline, device: device)
         }
         pool = try OutputPool(timeline: timeline)
         if let cutout {
@@ -242,6 +244,56 @@ final class Compositor {
         } else {
             mask = nil
         }
+    }
+
+    private static func loadWallpaper(url: URL, timeline: Timeline, device: MTLDevice) throws -> MTLTexture {
+        let name = url.lastPathComponent
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            throw ExportError("无法读取背景图片「\(name)」")
+        }
+        let maxSide = max(1, min(4096, max(timeline.width, timeline.height)))
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ExportError("背景图片「\(name)」解码失败")
+        }
+        let w = timeline.width
+        let h = timeline.height
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let bytes = context.data else {
+            throw ExportError("背景图片「\(name)」画布初始化失败")
+        }
+        let (tr, tg, tb) = StudioProject.rgb(timeline.project.top)
+        let (br, bg, bb) = StudioProject.rgb(timeline.project.bottom)
+        let colors = [
+            CGColor(colorSpace: srgb, components: [CGFloat(tr) / 255, CGFloat(tg) / 255, CGFloat(tb) / 255, 1])!,
+            CGColor(colorSpace: srgb, components: [CGFloat(br) / 255, CGFloat(bg) / 255, CGFloat(bb) / 255, 1])!,
+        ] as CFArray
+        if let gradient = CGGradient(colorsSpace: srgb, colors: colors, locations: [0, 1]) {
+            // CoreGraphics Y 轴向上：顶部在 y = h，底部在 y = 0，写入纹理后第 0 行为画面顶部。
+            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: CGFloat(h)), end: .zero, options: [])
+        }
+        let scale = max(CGFloat(w) / CGFloat(max(1, image.width)), CGFloat(h) / CGFloat(max(1, image.height)))
+        let drawW = CGFloat(image.width) * scale
+        let drawH = CGFloat(image.height) * scale
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (CGFloat(w) - drawW) * 0.5, y: (CGFloat(h) - drawH) * 0.5, width: drawW, height: drawH))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false
+        )
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw ExportError("背景图片「\(name)」纹理创建失败")
+        }
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
+        return texture
     }
 
     func submit(index: Int, frame: CameraFrameC, source: CVPixelBuffer, webcam: CVPixelBuffer?,

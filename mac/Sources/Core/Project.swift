@@ -172,7 +172,8 @@ struct StudioProject: Equatable {
         p.zoom = int(dict["zoom"]) ?? p.zoom
         p.padding = int(dict["padding"]) ?? p.padding
         p.radius = int(dict["radius"]) ?? p.radius
-        p.shadow = int(dict["shadow"]) ?? p.shadow
+        // 旧版未保存 shadow 字段的工程默认 0，保持兼容输出不变；新建工程默认 45。
+        p.shadow = int(dict["shadow"]) ?? 0
         p.canvasAspect = double(dict["canvasAspect"]) ?? 0
         p.webcamEnabled = bool(dict["webcamEnabled"]) ?? true
         if let path = dict["wallpaper"] as? String, !path.isEmpty {
@@ -227,7 +228,7 @@ struct StudioProject: Equatable {
         d["zoom"] = zoom
         d["padding"] = padding
         d["radius"] = radius
-        if shadow != 45 { d["shadow"] = shadow }
+        if shadow > 0 { d["shadow"] = shadow }
         if canvasAspect > 0 { d["canvasAspect"] = canvasAspect }
         if let wallpaperURL { d["wallpaper"] = Self.pathString(wallpaperURL, base: base) }
         if !webcamEnabled { d["webcamEnabled"] = false }
@@ -335,8 +336,21 @@ extension StudioProject {
             return CGSize(width: Int(source.width) & ~1, height: Int(source.height) & ~1)
         }
         let ratio = canvasAspect > 0 ? canvasAspect : source.width / source.height
+        if canvasAspect > 0 && width == 0 {
+            // 保持目标宽高比，长边按源长边并封顶 4096（避免 9:16 视网膜屏超出 VideoToolbox 硬件限制）。
+            let maxLong = min(4096.0, max(source.width, source.height))
+            if ratio >= 1 {
+                let outputWidth = max(16, Int(maxLong) & ~1)
+                let outputHeight = max(16, 2 * Int((Double(outputWidth) / ratio / 2).rounded(.toNearestOrEven)))
+                return CGSize(width: outputWidth, height: outputHeight)
+            } else {
+                let outputHeight = max(16, Int(maxLong) & ~1)
+                let outputWidth = max(16, 2 * Int((Double(outputHeight) * ratio / 2).rounded(.toNearestOrEven)))
+                return CGSize(width: outputWidth, height: outputHeight)
+            }
+        }
         let outputWidth = width == 0 ? Int(source.width) & ~1 : width
-        let outputHeight = 2 * Int((Double(outputWidth) / ratio / 2).rounded(.toNearestOrEven))
+        let outputHeight = max(16, 2 * Int((Double(outputWidth) / ratio / 2).rounded(.toNearestOrEven)))
         return CGSize(width: outputWidth, height: outputHeight)
     }
 

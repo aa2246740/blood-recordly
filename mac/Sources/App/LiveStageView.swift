@@ -125,6 +125,7 @@ private struct StageContents: View {
             .frame(width: width, height: height).clipped()
             .contentShape(Rectangle())
             .onTapGesture { location in
+                NSApp.keyWindow?.makeFirstResponder(nil)
                 guard selected != nil else { playback.toggle(); return }
                 setFocus(CGPoint(x: (location.x - frame.minX) / frame.width, y: (location.y - frame.minY) / frame.height))
             }
