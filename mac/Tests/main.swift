@@ -138,6 +138,7 @@ func testMotion() {
 
 func testCLIArguments() throws {
     print("CLI 参数")
+    Check.eq("避免在签名包内生成 Python 缓存", Toolchain.environment["PYTHONDONTWRITEBYTECODE"], "1")
     let script = URL(fileURLWithPath: "/repo/scripts/studio.py")
     let project = URL(fileURLWithPath: "/tmp/p.json")
     let mp4 = URL(fileURLWithPath: "/tmp/out.mp4")

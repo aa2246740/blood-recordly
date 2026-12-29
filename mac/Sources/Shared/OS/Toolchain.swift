@@ -35,6 +35,8 @@ struct Toolchain: Equatable {
         env["PATH"] = merged.joined(separator: ":")
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        // 应用资源已经签名，不能让 Python 在脚本旁写入 __pycache__。
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["LANG"] = env["LANG"] ?? "zh_CN.UTF-8"
         return env
     }
