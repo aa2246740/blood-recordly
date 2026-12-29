@@ -1,7 +1,7 @@
 import Foundation
 
-/// 运镜状态的逐帧预计算，用于实时预览（与渲染引擎规范同一套整数公式）。
-/// 坐标单位是输出画面像素；时间轴为原始视频时间，步长 1/fps。
+/// 预览轨迹。硬件模式采用 Rust 规划的成片时间轴，兼容引擎保留原有整数公式。
+/// 坐标单位是画面像素，每帧间隔为 1/fps。
 struct MotionFrame: Equatable {
     var zoom: Int          // 100...400
     var focusX: Int
@@ -42,9 +42,23 @@ struct MotionTimeline {
     }
 
     static func build(project p: StudioProject, trace: [TraceSample], width w: Int, height h: Int,
-                      duration: Double) -> MotionTimeline {
+                      duration: Double, engine: RenderEngine = .rust) -> MotionTimeline {
         guard w >= 2, h >= 2, duration > 0 else { return .empty }
         let fps = max(1, min(60, p.fps))
+        if engine == .metal {
+            let count = max(1, Int(ceil(duration / p.speed * Double(fps) - 1e-6)))
+            guard let track = try? CameraTrack.plan(project: p, trace: trace, end: p.start + duration,
+                                                     count: count) else { return .empty }
+            let motion = track.map { frame in
+                MotionFrame(zoom: Int((frame.scale * 100).rounded()),
+                            focusX: px(Double(frame.focus_x), w), focusY: px(Double(frame.focus_y), h),
+                            cursorX: px(Double(frame.cursor_x), w), cursorY: px(Double(frame.cursor_y), h),
+                            showPointer: frame.cursor_visible != 0,
+                            clickAgeMs: frame.click_age_ms < 0 ? nil : Int(frame.click_age_ms),
+                            clickX: px(Double(frame.click_x), w), clickY: px(Double(frame.click_y), h))
+            }
+            return MotionTimeline(width: w, height: h, fps: fps, frames: motion)
+        }
         let count = min(Int((duration * Double(fps)).rounded(.up)) + 1, 60 * 60 * 6 * 60)
         var frames: [MotionFrame] = []
         frames.reserveCapacity(count)

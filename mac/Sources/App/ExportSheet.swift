@@ -5,6 +5,10 @@ struct ExportSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    private var issues: [String] {
+        model.toolchain.issues(for: model.engine, format: model.outputFormat)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("导出").font(.system(size: 18, weight: .semibold))
@@ -22,6 +26,28 @@ struct ExportSheet: View {
             }
             .pickerStyle(.segmented)
             .disabled(isRunning)
+            if model.outputFormat == .mp4 && model.engine == .metal {
+                #if DUOJING_HAS_X264
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("编码方式", selection: $model.encoderProfile) {
+                        ForEach(EncoderProfile.allCases, id: \.self) { profile in
+                            Text(profile.title).tag(profile)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(isRunning)
+                    Text("极速多核最快；均衡压缩体积减半且支持边下边播；省电硬件功耗最低。")
+                        .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                }
+                #else
+                Text("当前版本使用低功耗硬件编码。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                #endif
+            }
+            if model.outputFormat == .gif && model.engine == .metal {
+                Text("GIF 使用 Rust 引擎和经典点击放大。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            }
             if model.project?.webcamURL != nil {
                 VStack(alignment: .leading, spacing: 5) {
                     Toggle("去掉画中画背景（ANE）", isOn: $model.cutout)
@@ -30,8 +56,8 @@ struct ExportSheet: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
             }
-            if !model.toolchain.problems.isEmpty {
-                Text(model.toolchain.problems.joined(separator: "\n"))
+            if !issues.isEmpty {
+                Text(issues.joined(separator: "\n"))
                     .font(.system(size: 12)).foregroundStyle(Theme.bad)
             }
             log
@@ -43,7 +69,7 @@ struct ExportSheet: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(isRunning ? "导出中…" : "选择位置并导出") { pickAndExport() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isRunning || !model.toolchain.isReady)
+                    .disabled(isRunning || !issues.isEmpty)
             }
         }
         .padding(20)

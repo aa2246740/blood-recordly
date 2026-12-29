@@ -74,8 +74,11 @@ struct EditorView: View {
                 ForEach(RenderEngine.allCases) { e in Text(e.displayName).tag(e) }
             }
             .pickerStyle(.segmented)
-            .frame(width: 160)
-            .onChange(of: model.engine) { _, _ in model.schedulePreview(delay: 0.05) }
+            .frame(width: 240)
+            .onChange(of: model.engine) { _, _ in
+                model.rebuildMotion()
+                model.schedulePreview(delay: 0.05)
+            }
             Button {
                 model.schedulePreview(delay: 0)
             } label: { Image(systemName: "arrow.clockwise") }
@@ -192,6 +195,17 @@ struct EditorView: View {
         PanelCard(title: "光标") {
             Toggle("绘制光标", isOn: p.cursor)
             Toggle("点击自动缩放", isOn: p.autoZoom)
+            if model.engine == .metal {
+                Picker("运镜", selection: p.cameraMode) {
+                    ForEach(CameraMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .disabled(!p.wrappedValue.autoZoom)
+            } else {
+                Text("当前引擎使用经典点击放大。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            }
             Toggle("保留音轨", isOn: p.audio)
             Stepper(value: p.smoothing, in: 0...95) { Text("平滑 \(p.wrappedValue.smoothing)").font(.system(size: 13)) }
             HStack {

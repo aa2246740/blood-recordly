@@ -1,12 +1,49 @@
 <img src="docs/icon.png" align="right" width="86" height="86" alt="双镜应用图标">
 
-# 双镜
+# 双镜（recordly-metal）
 
-同一段录屏，切换 Blood 和 Rust 两种实现。用同一份项目调镜头、看预览、导出成片，也可以单独计时两版生成同一帧要多久。
+在 Apple 芯片 Mac 上录制操作演示，基于 **ScreenCaptureKit + Rust 连续跟镜 + Metal GPU 零拷贝合成 + 多核 x264 / VideoToolbox** 实现低占用 60 fps 录屏与高速 MP4 导出。同一份工程也保留 Blood 与 Rust CPU 兼容引擎用于基准对照。
 
-这是参考 [Recordly](https://github.com/webadderallorg/Recordly) 制作的独立 macOS 项目。仓库名用来说明参考来源。应用使用自己的界面和项目格式。
+这是参考 [Recordly](https://github.com/webadderallorg/Recordly) 制作的独立 macOS 项目，与官方没有隶属关系，使用自己的界面、渲染管线和工程格式。
 
-## M1 MacBook Air 实测
+## 选择运镜与编码方式
+
+选择默认的「极速硬件」后，可在光标设置里切换 **Recordly 连续跟镜**（提前推近、25% 安全区鼠标跟随、相邻点击平滑衔接、拉远冻结焦点）或 **经典点击放大**；手动焦点区间始终优先。
+
+导出 MP4 无需 Python 或 FFmpeg，提供三档编码：
+- **极速多核（默认）**：静态链接零拷贝多核 `x264`（并行分段闭合 GOP），导出最快。
+- **均衡压缩**：开启 `superfast` + CABAC 并自动写片头索引（`faststart`），体积比极速档减少约 **42%** 且文字误差更低。
+- **省电硬件**：调用苹果 VideoToolbox 硬件编码（约 3.5 W），能耗最低且支持片头索引。
+
+GIF 导出自动回退到 Rust 兼容引擎（需 Python 与 FFmpeg）。
+
+## M1 MacBook Air 真机实测（1080p60 / 4K60）
+
+MacBook Air M1 · 16 GB · macOS 27.3.1 · 内置 60 Hz 屏。导出为独立进程交错实测中位数（含进程启动与成片写盘）；录屏为无遮挡模拟产品窗口 3 轮交错实测。
+
+### 成片导出对比（含 Recordly 连续跟镜）
+
+| 场景 | 极速多核（默认） | 均衡压缩 | 省电硬件（VT） | 旧版 Rust (FFmpeg) | Recordly (Electron) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 秒不放大（480 帧） | **0.88 s** · 3.66 MB | **0.98 s** · 2.68 MB | 2.46 s · 1.70 MB | 2.96 s · 0.54 MB | 5.02 s · 2.10 MB |
+| 8 秒两次点击（480 帧） | **0.89–0.99 s** · 13.79 MB | **1.15 s** · **7.89 MB** | 2.57 s · 11.57 MB | 3.12 s · 2.62 MB | 6.74 s · 8.63 MB |
+| 24 秒六次点击（1440 帧） | **2.25–2.48 s** · 41.75 MB | **3.10 s** · **24.09 MB** | 7.34 s · 34.88 MB | 9.15 s · 7.89 MB | 15.33 s · 26.06 MB |
+| 4K60 8 秒跟镜（480 帧） | **4.41 s** · 30.97 MB | — | 8.83 s · 19.18 MB | 11.78 s · 6.38 MB | 18.76 s · 477 帧（漏 3 帧） |
+| 导出文字亮度 RMSE（越低越准） | **0.414** | **0.406** | 0.599 | 1.910 | 0.655 |
+| 24 秒导出整机能耗（macmon） | 32.4 J（-80%） | — | **25.6 J（-84%）** | 107.1 J | 160.6 J |
+
+- 相比 Recordly，1080p60 自动跟镜在**极速多核**下提速 **6.2×～6.8×**，在**均衡压缩**下提速 **4.9×～5.9×** 且成片体积更小、文字误差更低。
+- 统一目标倍率（180%）后，Rust 连续跟镜与上游 Recordly 的 480 帧最大倍率误差 `< 6×10⁻⁸`，焦点误差 `< 3×10⁻⁸`。
+
+### 1080p60 实时录屏对比
+
+| 工具 | 有效帧率 | 漏帧 / 显示帧 | 进程 CPU | 体积（MB/分钟） | 文字亮度 RMSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **双镜（ScreenCaptureKit）** | **60.00 fps** | **0 / 1529（0%）** | **3.98%** | **28.4** | **0.713** |
+| Recordly | 56.88 fps | 75 / 1447 | 18.76% | 35.5 | 1.237 |
+| macOS 系统区域录屏 | 57.12 fps | 68 / 1440 | 2.16% | 31.8 | 2.228 |
+
+## Blood 和 Rust 兼容引擎的 M1 MacBook Air 实测
 
 在 16 GB 的 M1 Air 上，Rust 处理 1080p 和 4K 画面分别少用 **29.2% 和 22.3%** 的时间。Blood 规划一万次点击少用 **18.8%** 的时间。优化后交替导出 12 轮同一段 3 秒视频，Blood 中位用时 0.866 秒，Rust 0.882 秒。两版各有胜负，导出没有稳定赢家。
 
@@ -31,12 +68,13 @@ Apple M5 Pro (Virtual) · macOS 26.6.2 · Blood 0.0.26 · Rust 1.101.0
 
 ## 在 Mac 上使用
 
-需要 Apple 芯片、macOS 15 或更高版本、Xcode 命令行工具、Python 3.9 或更高版本，以及能运行的 FFmpeg 和 ffprobe。以下命令从仓库根目录执行。
+需要 Apple 芯片、macOS 15 或更高版本和 Xcode 命令行工具。构建时检测到 x264 静态库就会启用多核编码，缺少时使用 VideoToolbox。完整测试和兼容引擎还需要 Python 3.9 或更高版本、FFmpeg 和 ffprobe。以下命令从仓库根目录执行。
 
 `make setup` 会优先使用已经安装的 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 和 [Rust 1.101.0](https://www.rust-lang.org/)。缺少指定版本时，它会将工具链下载到项目下的 `.build/tools/`，不会修改你的全局默认版本。
 
 ```sh
 # 缺少 FFmpeg 时先执行 brew install ffmpeg
+# 如需多核编码，可在构建前执行 brew install x264
 make setup
 make app
 open .build/双镜.app
@@ -69,16 +107,18 @@ python3 scripts/studio.py export .build/edited.duojing .build/edited.mp4 --engin
 
 这里刻意跨引擎读取同一份项目。命令行参数和工程字段见[导出说明](scripts/README.md)，离线工具链与示例生成见[构建说明](tools/README.md)。
 
-## 两种实现
+## 各引擎的分工
 
 | 功能 | 代码 |
 | --- | --- |
 | 点击分组、手动区间避让、镜头推进与拉远、指针平滑、波纹、裁切、取样、渐变背景、圆角、字幕与画中画混合 | [Blood](blood/) 和 [Rust](rust/) 分别实现 |
 | 录屏、光标采集、工程编辑与预览界面 | 共用 [macOS 原生应用](mac/) |
-| 文件读取、时间轴和媒体编解码 | 共用 [导出工具](scripts/) 和 FFmpeg |
+| 连续跟镜和经典镜头规划 | [Rust 运镜](rust/src/camera.rs) |
+| 硬件预览和 MP4 导出 | [原生导出器](mac/Tools/NativeExporter.swift) |
+| Blood 和 Rust 兼容引擎的文件读取、时间轴和媒体编解码 | [导出工具](scripts/) 和 FFmpeg |
 | 把相邻点击整理成可编辑的运镜片段 | [时间线工具](timeline/) 调用所选引擎 |
 
-两个引擎一次只运行一个。这里比较的是同一宿主里两份原生实现。没有尝试复制上游的登录、云端发布、协作、订阅、自动转写或智能遮挡服务，也没有移植 Windows 和 Linux 客户端。参见[功能来源与差异](docs/origin.md)和[画面接口](docs/engine.md)。
+每次导出使用一个引擎。没有尝试复制上游的登录、云端发布、协作、订阅、自动转写或智能遮挡服务，也没有移植 Windows 和 Linux 客户端。参见[功能来源与差异](docs/origin.md)和[画面接口](docs/engine.md)。
 
 ## 复现实验
 

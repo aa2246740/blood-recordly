@@ -52,9 +52,13 @@ func testProjectRoundTrip() throws {
     Check.eq("宽度取偶", p.width, 1920)
     Check.eq("无效手动区间丢弃", p.manual.count, 1)
     Check.eq("手动焦点钳制", p.manual[0].x, 0.3)
+    let legacy = try StudioProject.decode(Data(#"{"input":"sample.mp4"}"#.utf8), baseDirectory: dir)
+    Check.eq("旧工程默认连续跟镜", legacy.cameraMode, .recordly)
+    p.cameraMode = .classic
     let file = dir.appendingPathComponent("工程.duojing")
     try p.save(to: file)
     let loaded = try StudioProject.load(from: file)
+    Check.eq("运镜模式往返", loaded.cameraMode, .classic)
     Check.eq("相对视频路径", loaded.inputURL.path, video.standardizedFileURL.path)
     Check.eq("绝对摄像头路径", loaded.webcamURL?.path, "/tmp/cam.mov")
     Check.eq("字幕往返", loaded.captions.first?.text, "打开菜单")
@@ -157,6 +161,16 @@ func testMotion() {
     Check.eq("点击前不缩放", outside?.zoom, 100)
     Check.eq("点击前显示光标", outside?.showPointer, true)
 
+    var continuous = StudioProject(inputURL: p.inputURL)
+    continuous.fps = 60
+    let clicks = [TraceSample(timeMs: 1400, x: 0.2, y: 0.7, click: true),
+                  TraceSample(timeMs: 3600, x: 0.8, y: 0.2, click: true)]
+    let track = MotionTimeline.build(project: continuous, trace: clicks, width: 1920, height: 1080,
+                                     duration: 8, engine: .metal)
+    Check.eq("硬件预览帧数", track.frames.count, 480)
+    Check.truth("首击前已拉近", (track.frame(at: 1.2)?.zoom ?? 0) > 150)
+    Check.eq("两击之间持续跟镜", track.frame(at: 3.3)?.zoom, 175)
+    Check.eq("运镜帧 C 布局", MemoryLayout<CameraFrameC>.stride, 40)
     var bare = p
     bare.traceURL = nil
     bare.manual = []
@@ -172,6 +186,21 @@ func testCLIArguments() throws {
     let mp4 = URL(fileURLWithPath: "/tmp/out.mp4")
     let png = URL(fileURLWithPath: "/tmp/f.png")
     let cli = StudioCLI(toolchain: Toolchain())
+    Check.eq("硬件引擎直接导出",
+             cli.exportArguments(script: script, project: project, output: mp4, engine: .metal),
+             ["export", project.path, mp4.path])
+    Check.eq("指定均衡压缩编码",
+             cli.exportArguments(script: nil, project: project, output: mp4, engine: .metal, encoder: .balanced),
+             ["export", project.path, mp4.path, "--encoder", "balanced"])
+    Check.eq("指定省电硬件编码",
+             cli.exportArguments(script: nil, project: project, output: mp4, engine: .metal, encoder: .vt),
+             ["export", project.path, mp4.path, "--encoder", "vt"])
+    Check.eq("兼容引擎不传多核参数",
+             cli.exportArguments(script: script, project: project, output: mp4, engine: .rust, encoder: .vt),
+             [script.path, "export", project.path, mp4.path, "--engine", "rust"])
+    Check.eq("硬件引擎直接预览",
+             cli.previewArguments(script: script, project: project, output: png, engine: .metal, time: 1.25),
+             ["preview", project.path, png.path, "--time", "1.25"])
     Check.eq(
         "导出参数",
         cli.exportArguments(script: script, project: project, output: mp4, engine: .rust),

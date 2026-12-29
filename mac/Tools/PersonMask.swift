@@ -3,7 +3,7 @@ import CoreML
 import Foundation
 import Vision
 
-private final class PersonMask {
+final class PersonMask {
     let request = VNGeneratePersonSegmentationRequest()
     let color = CGColorSpace(name: CGColorSpace.sRGB)!
 
@@ -21,6 +21,15 @@ private final class PersonMask {
                   }
               }) else { return nil }
         request.setComputeDevice(choice, for: .main)
+    }
+
+    func segment(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
+        try VNImageRequestHandler(cvPixelBuffer: image).perform([request])
+        guard let result = request.results?.first?.pixelBuffer else {
+            throw NSError(domain: "双镜", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "画中画人物分割失败"])
+        }
+        return result
     }
 
     // 0 表示调用失败，1 表示没有明显前景，2 表示存在前景。

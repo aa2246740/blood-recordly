@@ -1,4 +1,5 @@
 mod blit;
+mod camera;
 mod overlay;
 mod params;
 mod render;
@@ -158,4 +159,62 @@ pub unsafe extern "C" fn suggest_zooms(
     };
 
     suggest_zooms_safe(clicks_slice, reserved_slice, out_slice, duration).unwrap_or(-1)
+}
+
+pub use camera::{CameraFrameC, CameraTrackConfig, ManualRegionC, TracePointC};
+
+/// Write a prefix or the entire track, returning 1 on success and 0 on invalid input.
+///
+/// # Safety
+/// All nonempty buffers must be initialized, aligned, valid for their advertised
+/// lengths, and live throughout this call. Output must be exclusively writable.
+/// Empty trace and manual arrays may be null. See mac/Tools/CameraTrack.h.
+#[no_mangle]
+pub unsafe extern "C" fn plan_camera_track(
+    config: *const CameraTrackConfig,
+    trace: *const TracePointC,
+    trace_count: usize,
+    manual: *const ManualRegionC,
+    manual_count: usize,
+    output: *mut CameraFrameC,
+    frame_count: usize,
+) -> i32 {
+    fn range<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
+        if count == 0 {
+            return Some((0, 0));
+        }
+        let bytes = count.checked_mul(size_of::<T>())?;
+        if ptr.is_null() || !ptr.is_aligned() || bytes > isize::MAX as usize {
+            return None;
+        }
+        let start = ptr as usize;
+        Some((start, start.checked_add(bytes)?))
+    }
+    let Some(dest) = range(output, frame_count) else {
+        return 0;
+    };
+    let inputs = [
+        range(config, 1),
+        range(trace, trace_count),
+        range(manual, manual_count),
+    ];
+    if frame_count == 0
+        || inputs
+            .iter()
+            .any(|input| input.is_none_or(|src| ranges_overlap(src, dest)))
+    {
+        return 0;
+    }
+    let samples = if trace_count == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(trace, trace_count)
+    };
+    let regions = if manual_count == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(manual, manual_count)
+    };
+    let frames = slice::from_raw_parts_mut(output, frame_count);
+    i32::from(camera::plan(*config, samples, regions, frames))
 }

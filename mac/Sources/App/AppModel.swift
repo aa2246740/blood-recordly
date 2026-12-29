@@ -37,7 +37,8 @@ final class AppModel: ObservableObject {
     @Published var motion = MotionTimeline.empty
     @Published var playhead: Double = 0
     @Published var playing = false
-    @Published var engine: RenderEngine = .blood
+    @Published var engine: RenderEngine = .metal
+    @Published var encoderProfile: EncoderProfile = .auto
     @Published var outputFormat: OutputFormat = .mp4
     @Published var cutout = false
     @Published var toolchain = Toolchain.detect()
@@ -189,7 +190,7 @@ final class AppModel: ObservableObject {
         let w = Int(sourceSize.width)
         let h = Int(sourceSize.height)
         let dur = max(0, clipEnd - p.start)
-        motion = MotionTimeline.build(project: p, trace: trace, width: w, height: h, duration: dur)
+        motion = MotionTimeline.build(project: p, trace: trace, width: w, height: h, duration: dur, engine: engine)
     }
 
     func setPlayhead(_ t: Double) {
@@ -304,15 +305,16 @@ final class AppModel: ObservableObject {
         let runner = ProcessRunner()
         exporter = runner
         exportPhase = .running
+        let engine: RenderEngine = outputFormat == .gif && self.engine == .metal ? .rust : self.engine
         exportLog = ["正在用 \(engine.displayName) 导出 \(outputFormat.displayName)…"]
-        let engine = self.engine
         let cutout = self.cutout && p.webcamURL != nil
+        let profile = encoderProfile
         Task { [weak self] in
             guard let self else { return }
             defer { self.exporter = nil }
             do {
                 let result = try await self.studio.export(project: p, to: destination, engine: engine,
-                                                          runner: runner, cutout: cutout) { line in
+                                                          runner: runner, cutout: cutout, encoder: profile) { line in
                     Task { @MainActor in
                         self.exportLog.append(line)
                         if self.exportLog.count > 40 { self.exportLog.removeFirst(self.exportLog.count - 40) }
