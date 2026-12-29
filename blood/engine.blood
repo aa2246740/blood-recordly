@@ -1,0 +1,472 @@
+namespace duojing
+
+/// Minimum and maximum frame dimensions (pixels) per contract.
+pub const MIN_DIM: u32 = 16u32
+pub const MAX_DIM: u32 = 8192u32
+/// Maximum supported clip timestamp in milliseconds (24 hours).
+pub const MAX_TIME_MS: u32 = 86_400_000u32
+/// Parameter and state buffer exact element lengths.
+pub const PARAMS_LEN: u64 = 12u64
+pub const STATE_LEN: u64 = 8u64
+
+/// Overlay RGB colors packed as little-endian RGBA (R | G<<8 | B<<16 | 255<<24).
+/// Click ring: #FFAC44 -> R=0xFF, G=0xAC, B=0x44, A=0xFF.
+pub const COLOR_CLICK_RING: u32 = 0xFF44_ACFFu32
+/// Cursor inner fill: #FFFFFF -> R=0xFF, G=0xFF, B=0xFF, A=0xFF.
+pub const COLOR_CURSOR_FILL: u32 = 0xFFFF_FFFFu32
+/// Cursor outer border: #182335 -> R=0x18, G=0x23, B=0x35, A=0xFF.
+pub const COLOR_CURSOR_BORDER: u32 = 0xFF35_2318u32
+
+/// Flag bit masks for `params[5]`.
+pub const FLAG_SHOW_POINTER: u32 = 1u32
+pub const FLAG_CLICK: u32 = 2u32
+pub const FLAG_AUTO_ZOOM: u32 = 4u32
+pub const FLAG_MANUAL_ZOOM: u32 = 8u32
+
+/// Signed mathematical floor division `floor(num / den)` for `den > 0`.
+@inline
+pub fn floor_div_i64(num: i64, den: i64) -> i64 {
+    let q = num / den
+    let r = num % den
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+/// Projects an input pixel coordinate `q` into output frame coordinates:
+///   `pad + floor((q - origin) * inner_dim / crop_dim)`
+@inline
+pub fn project_coord(q: u64, origin: u64, inner_dim: u64, crop_dim: u64, pad: u64) -> i64 {
+    let delta = q.to_i64() - origin.to_i64()
+    pad.to_i64() + floor_div_i64(delta * inner_dim.to_i64(), crop_dim.to_i64())
+}
+
+/// Computes the per-row vertical gradient color for row `y` in `0..h`.
+/// Channels are extracted from little-endian packed RGBA `bg_top` / `bg_bot` (alpha ignored)
+/// and always emitted with opaque alpha `0xFF`.
+@inline
+pub fn gradient_row_color(
+    top_r: u64,
+    top_g: u64,
+    top_b: u64,
+    bot_r: u64,
+    bot_g: u64,
+    bot_b: u64,
+    y: u64,
+    hm1: u64,
+) -> u32 {
+    let inv = hm1 - y
+    let r = (top_r * inv + bot_r * y) / hm1
+    let g = (top_g * inv + bot_g * y) / hm1
+    let b = (top_b * inv + bot_b * y) / hm1
+    r.to_u32() | (g.to_u32() << 8u32) | (b.to_u32() << 16u32) | OPAQUE_ALPHA_MASK
+}
+
+/// Computes the exact horizontal corner inset for an inner row at distance `dist_y`
+/// from the nearest horizontal inner edge, given corner radius `r`.
+/// For pixels inside the inner rect at horizontal edge distance `dist_x`:
+///   `dx^2 + dy^2 > r^2`  <=>  `dist_x < corner_inset(r, dist_y)`.
+@inline
+pub fn corner_inset(r: u64, dist_y: u64) -> u64 {
+    if r == 0u64 || dist_y >= r {
+        return 0u64
+    }
+    let dy = r - dist_y
+    let rem = r * r - dy * dy
+    let max_dx = isqrt_u64(rem)
+    r - max_dx
+}
+
+/// Draws the click ring overlay (`#FFAC44`) centered at `(cx, cy)` with outer radius `ring_r`,
+/// clipped to the full output frame `0..w` x `0..h`.
+@overflow(wrap)
+priv fn draw_click_ring(mut dst: [u32], w: u64, h: u64, cx: i64, cy: i64, ring_r: i64) {
+    let r_in = ring_r - 2i64
+    let r_in2 = r_in * r_in
+    let r_out2 = ring_r * ring_r
+    let y0 = std.num.max(0i64, cy - ring_r)
+    let y1 = std.num.min(h.to_i64() - 1i64, cy + ring_r)
+    let x0 = std.num.max(0i64, cx - ring_r)
+    let x1 = std.num.min(w.to_i64() - 1i64, cx + ring_r)
+    if y0 > y1 || x0 > x1 {
+        return
+    }
+    let y: i64 = y0
+    while y <= y1 {
+        let dy = y - cy
+        let dy2 = dy * dy
+        let row_off = y.to_u64() * w
+        let x: i64 = x0
+        while x <= x1 {
+            let dx = x - cx
+            let d2 = dx * dx + dy2
+            if d2 >= r_in2 && d2 <= r_out2 {
+                dst[row_off + x.to_u64()] = COLOR_CLICK_RING
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+/// Draws the cursor circle (`#FFFFFF` inner `d2 <= 36`, `#182335` border `36 < d2 <= 64`)
+/// centered at `(cx, cy)`, clipped to the full output frame `0..w` x `0..h`.
+@overflow(wrap)
+priv fn draw_cursor(mut dst: [u32], w: u64, h: u64, cx: i64, cy: i64) {
+    let y0 = std.num.max(0i64, cy - 8i64)
+    let y1 = std.num.min(h.to_i64() - 1i64, cy + 8i64)
+    let x0 = std.num.max(0i64, cx - 8i64)
+    let x1 = std.num.min(w.to_i64() - 1i64, cx + 8i64)
+    if y0 > y1 || x0 > x1 {
+        return
+    }
+    let y: i64 = y0
+    while y <= y1 {
+        let dy = y - cy
+        let dy2 = dy * dy
+        let row_off = y.to_u64() * w
+        let x: i64 = x0
+        while x <= x1 {
+            let dx = x - cx
+            let d2 = dx * dx + dy2
+            if d2 <= 36i64 {
+                dst[row_off + x.to_u64()] = COLOR_CURSOR_FILL
+            } else if d2 <= 64i64 {
+                dst[row_off + x.to_u64()] = COLOR_CURSOR_BORDER
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+/// Renders one composited frame into `dst` and updates `state` according to the 双镜 C ABI.
+///
+/// Returns `1` on success, or `0` if any buffer size, parameter, or state invariant is invalid.
+/// Neither `dst` nor `state` is mutated when returning `0`.
+@export("render_frame")
+pub fn render_frame(
+    src: [u32],
+    mut dst: [u32],
+    params: [u32],
+    mut state: [u32],
+) -> i32 {
+    // 1. Validate buffer lengths before reading params or state.
+    if params.len() != PARAMS_LEN || state.len() != STATE_LEN {
+        return 0i32
+    }
+
+    // 2. Validate parameters.
+    let w_u32 = params[0]
+    let h_u32 = params[1]
+    if w_u32 < MIN_DIM || w_u32 > MAX_DIM || h_u32 < MIN_DIM || h_u32 > MAX_DIM {
+        return 0i32
+    }
+    let w = w_u32.to_u64()
+    let h = h_u32.to_u64()
+    let pixel_count = w * h
+    if src.len() != pixel_count || dst.len() != pixel_count {
+        return 0i32
+    }
+
+    let time_ms = params[2]
+    if time_ms > MAX_TIME_MS {
+        return 0i32
+    }
+
+    let pointer_x = params[3]
+    let pointer_y = params[4]
+    if pointer_x >= w_u32 || pointer_y >= h_u32 {
+        return 0i32
+    }
+
+    let flags = params[5]
+    if flags > 15u32 {
+        return 0i32
+    }
+
+    let zoom_param = params[6]
+    if zoom_param < 100u32 || zoom_param > 400u32 {
+        return 0i32
+    }
+
+    let min_dim = std.num.min(w_u32, h_u32)
+    let max_pad_rad = min_dim / 4u32
+    let pad_u32 = params[7]
+    let radius_u32 = params[8]
+    if pad_u32 > max_pad_rad || radius_u32 > max_pad_rad {
+        return 0i32
+    }
+
+    let bg_top = params[9]
+    let bg_bot = params[10]
+    let smoothing = params[11]
+    if smoothing > 95u32 {
+        return 0i32
+    }
+
+    // 3. Validate clip state before any mutation.
+    let initialized = state[0]
+    let prev_t = state[1]
+    let old_smooth_x = state[2]
+    let old_smooth_y = state[3]
+    let old_clicked = state[4]
+    let old_click_time = state[5]
+    let old_focus_x = state[6]
+    let old_focus_y = state[7]
+
+    if initialized > 1u32 || old_clicked > 1u32 {
+        return 0i32
+    }
+    if initialized == 0u32 {
+        if prev_t != 0u32
+            || old_smooth_x != 0u32
+            || old_smooth_y != 0u32
+            || old_clicked != 0u32
+            || old_click_time != 0u32
+            || old_focus_x != 0u32
+            || old_focus_y != 0u32
+        {
+            return 0i32
+        }
+    } else {
+        let max_smooth_x = (w_u32 - 1u32) * 256u32
+        let max_smooth_y = (h_u32 - 1u32) * 256u32
+        if prev_t > time_ms
+            || old_smooth_x > max_smooth_x
+            || old_smooth_y > max_smooth_y
+            || old_click_time > prev_t
+            || old_focus_x >= w_u32
+            || old_focus_y >= h_u32
+        {
+            return 0i32
+        }
+    }
+
+    // 4. All validation succeeded — update clip state.
+    let raw_x_q8 = pointer_x.to_u64() * 256u64
+    let raw_y_q8 = pointer_y.to_u64() * 256u64
+    let new_smooth_x: u64 = if initialized == 0u32 {
+        raw_x_q8
+    } else {
+        let s = smoothing.to_u64()
+        (old_smooth_x.to_u64() * s + raw_x_q8 * (100u64 - s) + 50u64) / 100u64
+    }
+    let new_smooth_y: u64 = if initialized == 0u32 {
+        raw_y_q8
+    } else {
+        let s = smoothing.to_u64()
+        (old_smooth_y.to_u64() * s + raw_y_q8 * (100u64 - s) + 50u64) / 100u64
+    }
+
+    let click_this_frame = (flags & FLAG_CLICK) != 0u32
+    let new_clicked: u32 = if click_this_frame { 1u32 } else { old_clicked }
+    let new_click_time: u32 = if click_this_frame { time_ms } else { old_click_time }
+    let new_focus_x: u32 = if click_this_frame { pointer_x } else { old_focus_x }
+    let new_focus_y: u32 = if click_this_frame { pointer_y } else { old_focus_y }
+
+    state[0] = 1u32
+    state[1] = time_ms
+    state[2] = new_smooth_x.to_u32()
+    state[3] = new_smooth_y.to_u32()
+    state[4] = new_clicked
+    state[5] = new_click_time
+    state[6] = new_focus_x
+    state[7] = new_focus_y
+
+    // 5. Compute active zoom factor and crop window per axis.
+    let show_pointer = (flags & FLAG_SHOW_POINTER) != 0u32
+    let enable_auto = (flags & FLAG_AUTO_ZOOM) != 0u32
+    let manual_zoom = (flags & FLAG_MANUAL_ZOOM) != 0u32
+
+    let z: u64 = 100u64
+    let zfx: u64 = 0u64
+    let zfy: u64 = 0u64
+    if manual_zoom {
+        z = zoom_param.to_u64()
+        zfx = pointer_x.to_u64()
+        zfy = pointer_y.to_u64()
+    } else if enable_auto && new_clicked == 1u32 {
+        let age = (time_ms - new_click_time).to_u64()
+        let a: u64 = if age >= 1750u64 {
+            0u64
+        } else {
+            let tail = 1750u64 - age
+            std.num.min(std.num.min(age, 250u64), tail)
+        }
+        // Compute in u64 to avoid 32-bit overflow: max 300 * 250^3 = 4,687,500,000.
+        let delta_z = ((zoom_param.to_u64() - 100u64) * a * a * (750u64 - 2u64 * a)) / 15_625_000u64
+        z = 100u64 + delta_z
+        zfx = new_focus_x.to_u64()
+        zfy = new_focus_y.to_u64()
+    }
+
+    let pad = pad_u32.to_u64()
+    let rad = radius_u32.to_u64()
+    let ix = w - 2u64 * pad
+    let iy = h - 2u64 * pad
+    let crop_x = (w * 100u64) / z
+    let crop_y = (h * 100u64) / z
+    let ox = std.num.clamp(zfx.to_i64() - (crop_x / 2u64).to_i64(), 0i64, (w - crop_x).to_i64()).to_u64()
+    let oy = std.num.clamp(zfy.to_i64() - (crop_y / 2u64).to_i64(), 0i64, (h - crop_y).to_i64()).to_u64()
+
+    // 6. Compose frame: background vertical gradient, rounded inner crop, alpha = 255.
+    let top_r = (bg_top & 0xFFu32).to_u64()
+    let top_g = ((bg_top >> 8u32) & 0xFFu32).to_u64()
+    let top_b = ((bg_top >> 16u32) & 0xFFu32).to_u64()
+    let bot_r = (bg_bot & 0xFFu32).to_u64()
+    let bot_g = ((bg_bot >> 8u32) & 0xFFu32).to_u64()
+    let bot_b = ((bg_bot >> 16u32) & 0xFFu32).to_u64()
+    let hm1 = h - 1u64
+
+    // Top padding margin rows (pure gradient).
+    for y in 0u64..pad {
+        let bg = gradient_row_color(top_r, top_g, top_b, bot_r, bot_g, bot_b, y, hm1)
+        let row_off = y * w
+        fill_span_u32(mut dst, row_off, row_off + w, bg)
+    }
+
+    // Inner rows: precompute x_lut in a stack-scoped Arena (only needed when crop_x != ix)
+    // and track exact y source row incrementally (zero per-pixel divisions).
+    let identity_x = crop_x == ix
+    let y_q_step = crop_y / iy
+    let y_r_step = crop_y % iy
+
+    if identity_x {
+        if pad == 0u64 && rad == 0u64 && crop_y == h {
+            copy_opaque_span(src, 0u64, mut dst, 0u64, pixel_count)
+        } else {
+            let sy: u64 = oy
+            let y_rem: u64 = 0u64
+            let has_prev: bool = false
+            let prev_sy: u64 = 0u64
+            let prev_row_off: u64 = 0u64
+            let prev_left: u64 = 0u64
+            let prev_right: u64 = 0u64
+
+            for v in 0u64..iy {
+                let y = pad + v
+                let dist_y = std.num.min(v, iy - 1u64 - v)
+                let inset = corner_inset(rad, dist_y)
+                let left_end = pad + inset
+                let right_start = w - pad - inset
+                let row_off = y * w
+
+                if left_end > 0u64 {
+                    let bg = gradient_row_color(top_r, top_g, top_b, bot_r, bot_g, bot_b, y, hm1)
+                    fill_span_u32(mut dst, row_off, row_off + left_end, bg)
+                    if right_start < w {
+                        fill_span_u32(mut dst, row_off + right_start, row_off + w, bg)
+                    }
+                }
+
+                let span_len = right_start - left_end
+                if span_len > 0u64 {
+                    if has_prev && sy == prev_sy && prev_left <= left_end && prev_right >= right_start {
+                        std.slice.copy_within(mut dst, row_off + left_end, prev_row_off + left_end, span_len)
+                    } else {
+                        let src_start = sy * w + ox + inset
+                        copy_opaque_span(src, src_start, mut dst, row_off + left_end, span_len)
+                        has_prev = true
+                        prev_sy = sy
+                        prev_row_off = row_off
+                        prev_left = left_end
+                        prev_right = right_start
+                    }
+                }
+
+                sy += y_q_step
+                y_rem += y_r_step
+                if y_rem >= iy {
+                    y_rem -= iy
+                    sy += 1u64
+                }
+            }
+        }
+    } else {
+        provide { std.mem.Arena } {
+            let x_lut = std.slice.new<u32>(ix, 0u32)
+            // Store source X offsets relative to ox (guaranteed in 0..crop_x <= 8192).
+            build_axis_lut(mut x_lut, 0u64, crop_x, ix)
+
+            let sy: u64 = oy
+            let y_rem: u64 = 0u64
+            let has_prev: bool = false
+            let prev_sy: u64 = 0u64
+            let prev_row_off: u64 = 0u64
+            let prev_left: u64 = 0u64
+            let prev_right: u64 = 0u64
+
+            for v in 0u64..iy {
+                let y = pad + v
+                let dist_y = std.num.min(v, iy - 1u64 - v)
+                let inset = corner_inset(rad, dist_y)
+                let left_end = pad + inset
+                let right_start = w - pad - inset
+                let row_off = y * w
+
+                if left_end > 0u64 {
+                    let bg = gradient_row_color(top_r, top_g, top_b, bot_r, bot_g, bot_b, y, hm1)
+                    fill_span_u32(mut dst, row_off, row_off + left_end, bg)
+                    if right_start < w {
+                        fill_span_u32(mut dst, row_off + right_start, row_off + w, bg)
+                    }
+                }
+
+                let span_len = right_start - left_end
+                if span_len > 0u64 {
+                    if has_prev && sy == prev_sy && prev_left <= left_end && prev_right >= right_start {
+                        std.slice.copy_within(mut dst, row_off + left_end, prev_row_off + left_end, span_len)
+                    } else {
+                        let src_row_base = sy * w + ox
+                        if src_row_base + GATHER_WIN_LEN <= pixel_count {
+                            let src_win = src[src_row_base .. src_row_base + GATHER_WIN_LEN]
+                            gather_opaque_win8192(src_win, x_lut, inset, mut dst, row_off + left_end, span_len)
+                        } else {
+                            let src_row = src[src_row_base .. src_row_base + crop_x]
+                            gather_opaque_tail(src_row, x_lut, inset, mut dst, row_off + left_end, span_len)
+                        }
+                        has_prev = true
+                        prev_sy = sy
+                        prev_row_off = row_off
+                        prev_left = left_end
+                        prev_right = right_start
+                    }
+                }
+
+                sy += y_q_step
+                y_rem += y_r_step
+                if y_rem >= iy {
+                    y_rem -= iy
+                    sy += 1u64
+                }
+            }
+        }
+    }
+
+    // Bottom padding margin rows (pure gradient).
+    for y in (h - pad)..h {
+        let bg = gradient_row_color(top_r, top_g, top_b, bot_r, bot_g, bot_b, y, hm1)
+        let row_off = y * w
+        fill_span_u32(mut dst, row_off, row_off + w, bg)
+    }
+
+    // 7. Overlays (drawn after composing, only when show_pointer is set).
+    if show_pointer {
+        if new_clicked == 1u32 {
+            let age = time_ms - new_click_time
+            if age < 400u32 {
+                let ring_r = (10u32 + age / 16u32).to_i64()
+                let ring_cx = project_coord(new_focus_x.to_u64(), ox, ix, crop_x, pad)
+                let ring_cy = project_coord(new_focus_y.to_u64(), oy, iy, crop_y, pad)
+                draw_click_ring(mut dst, w, h, ring_cx, ring_cy, ring_r)
+            }
+        }
+
+        let cur_in_x = new_smooth_x / 256u64
+        let cur_in_y = new_smooth_y / 256u64
+        let cur_cx = project_coord(cur_in_x, ox, ix, crop_x, pad)
+        let cur_cy = project_coord(cur_in_y, oy, iy, crop_y, pad)
+        draw_cursor(mut dst, w, h, cur_cx, cur_cy)
+    }
+
+    1i32
+}
