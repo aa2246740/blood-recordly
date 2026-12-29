@@ -78,7 +78,7 @@ demo: engines fixture
 	@echo "       - $(DEMO_OUT_DIR)/preview_rust.png"
 
 clean:
-	@rm -rf .build/blood.dylib .build/rust.dylib .build/双镜.app "$(DEMO_OUT_DIR)" .build/tools-gen .build/tools-setup.* .build/tools-selftest*
+	@rm -rf .build/blood.dylib .build/rust.dylib .build/person_mask.dylib .build/双镜.app "$(DEMO_OUT_DIR)" .build/tools-gen .build/tools-setup.* .build/tools-selftest*
 	@rm -f examples/demo/screen.mp4 examples/demo/webcam.mov
 	@echo "[清理] 已清理构建产物与离线演示视频（保留 .build/tools/）。"
 

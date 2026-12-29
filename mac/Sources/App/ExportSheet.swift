@@ -8,7 +8,7 @@ struct ExportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("导出").font(.system(size: 18, weight: .semibold))
-            Text("使用当前工程调用 scripts/studio.py。输出先写临时文件，成功后再替换目标。")
+            Text("导出成功后才会替换同名文件。")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted)
             Picker("引擎", selection: $model.engine) {
                 ForEach(RenderEngine.allCases) { e in
@@ -22,6 +22,14 @@ struct ExportSheet: View {
             }
             .pickerStyle(.segmented)
             .disabled(isRunning)
+            if model.project?.webcamURL != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("去掉画中画背景（ANE）", isOn: $model.cutout)
+                        .disabled(isRunning)
+                    Text("仅在导出时生效。适合真人视频，卡通头像可能会消失。")
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+            }
             if !model.toolchain.problems.isEmpty {
                 Text(model.toolchain.problems.joined(separator: "\n"))
                     .font(.system(size: 12)).foregroundStyle(Theme.bad)

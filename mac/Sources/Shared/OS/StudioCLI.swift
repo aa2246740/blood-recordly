@@ -59,8 +59,9 @@ struct StudioCLI {
         return lines.suffix(count).joined(separator: "\n")
     }
 
-    func exportArguments(script: URL, project: URL, output: URL, engine: RenderEngine) -> [String] {
+    func exportArguments(script: URL, project: URL, output: URL, engine: RenderEngine, cutout: Bool = false) -> [String] {
         [script.path, "export", project.path, output.path, "--engine", engine.rawValue]
+            + (cutout ? ["--cutout", "ane"] : [])
     }
 
     func previewArguments(script: URL, project: URL, output: URL, engine: RenderEngine, time: Double) -> [String] {
@@ -85,7 +86,7 @@ struct StudioCLI {
     }
 
     /// 导出成片。progress 收到 CLI stderr 的每一行。
-    func export(project: StudioProject, to destination: URL, engine: RenderEngine, runner: ProcessRunner,
+    func export(project: StudioProject, to destination: URL, engine: RenderEngine, runner: ProcessRunner, cutout: Bool = false,
                 onLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessRunner.Result {
         let (py, script, root) = try requireReady()
         let dir = try Self.temporaryDirectory()
@@ -100,7 +101,8 @@ struct StudioCLI {
             try? fm.removeItem(at: temp)
             try? fm.removeItem(at: temp.appendingPathExtension("part").appendingPathExtension(ext))
         }
-        let r = try await runner.run(py, arguments: exportArguments(script: script, project: proj, output: temp, engine: engine),
+        let r = try await runner.run(py, arguments: exportArguments(script: script, project: proj, output: temp,
+                                                                   engine: engine, cutout: cutout),
                                      cwd: root, onLine: onLine)
         if r.cancelled { throw CancellationError() }
         guard r.status == 0, let size = (try? fm.attributesOfItem(atPath: temp.path))?[.size] as? NSNumber, size.intValue > 0 else {

@@ -1,0 +1,13 @@
+{
+  "frames": 240,
+  "width": 280,
+  "height": 158,
+  "alpha_threshold": 128,
+  "iou_min": 0.9991134147173157,
+  "iou_median": 0.9998589164083501,
+  "ane_area_min": 0.3104882459312839,
+  "ane_area_max": 0.3381329113924051,
+  "webcam_sha256": "bb708933e0a85f57f455daa7056e77845de39874da5c80b4f09afc9ee4e67cec",
+  "helper_sha256": "34e0589243595b735a4b63e6adf4f34f2d242b9cb8b5b192fdb3ac5bd86b8f35",
+  "studio_sha256": "2d3bde5667be35ff06e5c7631f60002f68e98e8c11dbb608664393abc84f691e"
+}

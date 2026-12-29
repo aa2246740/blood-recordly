@@ -294,6 +294,48 @@ class RenderTests(unittest.TestCase):
         # 左上角渐变不被画中画和底部字幕盖住。
         self.assertEqual(pa[:16], pb[:16])
 
+    def test_prefetched_captions_match_direct_render(self) -> None:
+        project = write_project(self.dir, start=0.2, end=1.2, fps=8, audio=False,
+                                width=480, webcam=None, captions=[
+            {"start": 0.1, "end": 0.7, "text": "第一行"},
+            {"start": 0.45, "end": 0.95, "text": "重叠的第二行"},
+            {"start": 0.95, "end": 1.2, "text": "第一行"},
+        ])
+        job = studio.Job(str(project), "rust")
+        ffmpeg = studio.tool("ffmpeg")
+        renderer = studio.Renderer(job, ffmpeg, str(self.dir / "direct"))
+        try:
+            expected = [hashlib.sha256(renderer.frame(i)).digest() for i in range(job.nframes())]
+        finally:
+            renderer.close()
+        actual = []
+        studio.render_range(job, ffmpeg, str(self.dir / "prefetch"), 0, job.nframes(),
+                            lambda frame: actual.append(hashlib.sha256(frame).digest()))
+        self.assertEqual(actual, expected)
+
+    def test_cutout_requires_webcam_and_keeps_output(self) -> None:
+        project = write_project(self.dir, webcam=None)
+        out = self.dir / "existing.mp4"
+        out.write_bytes(b"saved")
+        proc = run_cli(["export", str(project), str(out), "--engine", "rust", "--cutout", "ane"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("画中画", proc.stderr)
+        self.assertEqual(out.read_bytes(), b"saved")
+
+    @unittest.skipUnless((ROOT / ".build/person_mask.dylib").is_file(), "请先执行 make app")
+    def test_cutout_preserves_transparency_and_rejects_invalid_size(self) -> None:
+        mask = studio.PersonMask("auto")
+        try:
+            # 即使 Vision 误判前景，原素材中全透明的像素也必须保持全透明。
+            pixels = (studio.U32 * (320 * 240))(*([0x00112233] * (320 * 240)))
+            with self.assertRaises(sp.StudioError):
+                mask.apply(pixels, 321, 240)
+            mask.apply(pixels, 320, 240)
+            self.assertFalse(mask.has_foreground)
+            self.assertTrue(all(p == 0x00112233 for p in pixels))
+        finally:
+            mask.close()
+
     def test_time_outside_clip_fails(self) -> None:
         project = write_project(self.dir, start=1.0, end=2.0)
         proc = run_cli(["preview", str(project), str(self.dir / "x.png"), "--engine", "rust", "--time", "0.2"])
