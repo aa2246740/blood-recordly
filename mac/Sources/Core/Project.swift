@@ -1,5 +1,12 @@
 import Foundation
 
+enum CameraMode: String, CaseIterable {
+    case recordly
+    case classic
+
+    var title: String { self == .recordly ? "Recordly 连续跟镜" : "经典点击放大" }
+}
+
 /// 一段手动聚焦：在 [start, end) 原始时间内把镜头锁定到归一化坐标 (x, y)。
 struct ManualFocus: Identifiable, Equatable {
     var id = UUID()
@@ -57,6 +64,7 @@ struct StudioProject: Equatable {
     var smoothing: Int = 65
     var cursor: Bool = true
     var autoZoom: Bool = true
+    var cameraMode: CameraMode = .recordly
     var audio: Bool = true
     var manual: [ManualFocus] = []
     var captions: [Caption] = []
@@ -67,7 +75,7 @@ struct StudioProject: Equatable {
 
     static let knownKeys: Set<String> = [
         "input", "trace", "webcam", "start", "end", "speed", "fps", "width", "zoom", "padding",
-        "radius", "top", "bottom", "smoothing", "cursor", "autoZoom", "audio", "manual", "captions",
+        "radius", "top", "bottom", "smoothing", "cursor", "autoZoom", "cameraMode", "audio", "manual", "captions",
     ]
 
     // MARK: 规范化
@@ -162,6 +170,12 @@ struct StudioProject: Equatable {
         p.smoothing = int(dict["smoothing"]) ?? p.smoothing
         p.cursor = bool(dict["cursor"]) ?? p.cursor
         p.autoZoom = bool(dict["autoZoom"]) ?? p.autoZoom
+        if let mode = dict["cameraMode"] {
+            guard let name = mode as? String, let value = CameraMode(rawValue: name) else {
+                throw ProjectError.invalid("cameraMode 只能填 recordly 或 classic")
+            }
+            p.cameraMode = value
+        }
         p.audio = bool(dict["audio"]) ?? p.audio
         if let arr = dict["manual"] as? [[String: Any]] {
             p.manual = arr.compactMap { m in
@@ -205,6 +219,7 @@ struct StudioProject: Equatable {
         d["smoothing"] = smoothing
         d["cursor"] = cursor
         d["autoZoom"] = autoZoom
+        d["cameraMode"] = cameraMode.rawValue
         d["audio"] = audio
         d["manual"] = manual.map {
             ["start": Self.round3($0.start), "end": Self.round3($0.end),

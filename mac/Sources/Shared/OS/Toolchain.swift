@@ -43,20 +43,36 @@ struct Toolchain: Equatable {
 
     var studioScript: URL? { studioRoot?.appendingPathComponent("scripts/studio.py") }
 
-    var isReady: Bool { python != nil && ffmpeg != nil && ffprobe != nil && studioRoot != nil }
+    var nativeExporter: URL? {
+        guard let binary = studioRoot?.appendingPathComponent(".build/duojing-export"),
+              FileManager.default.isExecutableFile(atPath: binary.path) else { return nil }
+        return binary
+    }
 
-    var problems: [String] {
+    var isReady: Bool { problems.isEmpty }
+
+    func issues(for engine: RenderEngine, format: OutputFormat) -> [String] {
+        if engine == .metal && format == .mp4 {
+            if nativeExporter == nil || rustLibrary == nil { return ["极速硬件导出器或运镜库缺失，请重新构建应用。"] }
+            return []
+        }
+        let selected: RenderEngine = engine == .metal ? .rust : engine
+        var issues = externalIssues
+        if selected == .rust && rustLibrary == nil { issues.append("缺少 Rust 引擎库") }
+        if selected == .blood && bloodLibrary == nil { issues.append("缺少 Blood 引擎库") }
+        return issues
+    }
+
+    private var externalIssues: [String] {
         var out: [String] = []
         if python == nil { out.append("未找到 python3（建议 brew install python）") }
         if ffmpeg == nil { out.append("未找到 ffmpeg（brew install ffmpeg）") }
         if ffprobe == nil { out.append("未找到 ffprobe（随 ffmpeg 一起安装）") }
         if studioRoot == nil { out.append("未找到渲染脚本 scripts/studio.py") }
-        else {
-            if bloodLibrary == nil { out.append("缺少 Blood 引擎库 .build/blood.dylib") }
-            if rustLibrary == nil { out.append("缺少 Rust 引擎库 .build/rust.dylib") }
-        }
         return out
     }
+
+    var problems: [String] { issues(for: .metal, format: .mp4) }
 
     static func which(_ name: String) -> URL? {
         let fm = FileManager.default
@@ -69,6 +85,7 @@ struct Toolchain: Equatable {
 
     static func isStudioRoot(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.appendingPathComponent("scripts/studio.py").path)
+            || FileManager.default.isExecutableFile(atPath: url.appendingPathComponent(".build/duojing-export").path)
     }
 
     /// 候选根目录：自定义覆盖 → 应用内 Resources → 应用所在仓库 → 环境变量。

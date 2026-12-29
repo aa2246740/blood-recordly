@@ -2,11 +2,17 @@
 
 # 双镜
 
-同一段录屏，切换 Blood 和 Rust 两种实现。用同一份项目调镜头、看预览、导出成片，也可以单独计时两版生成同一帧要多久。
+在 Mac 上录制操作演示，自动跟随鼠标、拉近点击位置，也可以指定手动焦点、添加字幕和画中画。默认使用「极速硬件」预览和导出 MP4，同一份工程也能切换到 Blood 或 Rust 进行比较。
 
 这是参考 [Recordly](https://github.com/webadderallorg/Recordly) 制作的独立 macOS 项目。仓库名用来说明参考来源。应用使用自己的界面和项目格式。
 
-## M1 MacBook Air 实测
+## 选择运镜方式
+
+选择「极速硬件」后，在光标设置里选「Recordly 连续跟镜」或「经典点击放大」。连续跟镜会提前推进，短时间内连续点击时保持放大，鼠标离开画面中心的安全区后镜头才跟进。经典模式在点击后放大，镜头停在点击位置。手动焦点始终优先。
+
+原生导出器直接调用 Rust 运镜、Metal 合成和 VideoToolbox 硬件编码。安装好的应用无需 Python 或 FFmpeg 即可预览、导出 MP4。GIF 使用 Rust 兼容引擎，仍需 Python 和 FFmpeg。
+
+## Blood 和 Rust 兼容引擎的 M1 MacBook Air 实测
 
 在 16 GB 的 M1 Air 上，Rust 处理 1080p 和 4K 画面分别少用 **29.2% 和 22.3%** 的时间。Blood 规划一万次点击少用 **18.8%** 的时间。优化后交替导出 12 轮同一段 3 秒视频，Blood 中位用时 0.866 秒，Rust 0.882 秒。两版各有胜负，导出没有稳定赢家。
 
@@ -69,16 +75,18 @@ python3 scripts/studio.py export .build/edited.duojing .build/edited.mp4 --engin
 
 这里刻意跨引擎读取同一份项目。命令行参数和工程字段见[导出说明](scripts/README.md)，离线工具链与示例生成见[构建说明](tools/README.md)。
 
-## 两种实现
+## 各引擎的分工
 
 | 功能 | 代码 |
 | --- | --- |
 | 点击分组、手动区间避让、镜头推进与拉远、指针平滑、波纹、裁切、取样、渐变背景、圆角、字幕与画中画混合 | [Blood](blood/) 和 [Rust](rust/) 分别实现 |
 | 录屏、光标采集、工程编辑与预览界面 | 共用 [macOS 原生应用](mac/) |
-| 文件读取、时间轴和媒体编解码 | 共用 [导出工具](scripts/) 和 FFmpeg |
+| 连续跟镜和经典镜头规划 | [Rust 运镜](rust/src/camera.rs) |
+| 硬件预览和 MP4 导出 | [原生导出器](mac/Tools/NativeExporter.swift) |
+| Blood 和 Rust 兼容引擎的文件读取、时间轴和媒体编解码 | [导出工具](scripts/) 和 FFmpeg |
 | 把相邻点击整理成可编辑的运镜片段 | [时间线工具](timeline/) 调用所选引擎 |
 
-两个引擎一次只运行一个。这里比较的是同一宿主里两份原生实现。没有尝试复制上游的登录、云端发布、协作、订阅、自动转写或智能遮挡服务，也没有移植 Windows 和 Linux 客户端。参见[功能来源与差异](docs/origin.md)和[画面接口](docs/engine.md)。
+每次导出使用一个引擎。没有尝试复制上游的登录、云端发布、协作、订阅、自动转写或智能遮挡服务，也没有移植 Windows 和 Linux 客户端。参见[功能来源与差异](docs/origin.md)和[画面接口](docs/engine.md)。
 
 ## 复现实验
 

@@ -99,10 +99,12 @@ final class ScreenRecorder: NSObject, ObservableObject {
         let (pw, ph) = CaptureGeometry.pixelSize(points: rect.size, scale: scale, maxLongSide: req.maxLongSide)
         config.width = pw
         config.height = ph
-        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, min(120, req.fps))))
+        // 60 Hz 显示回调会有细微抖动，采集间隔留出余量，工程仍保持请求的帧率。
+        let captureRate = req.fps >= 60 ? max(120, req.fps * 2) : max(1, req.fps)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(captureRate))
         config.showsCursor = req.showSystemCursor
         config.queueDepth = 6
-        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.colorSpaceName = CGColorSpace.sRGB
         config.scalesToFit = true
         config.capturesAudio = req.systemAudio

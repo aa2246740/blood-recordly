@@ -5,6 +5,10 @@ struct ExportSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    private var issues: [String] {
+        model.toolchain.issues(for: model.engine, format: model.outputFormat)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("导出").font(.system(size: 18, weight: .semibold))
@@ -22,6 +26,10 @@ struct ExportSheet: View {
             }
             .pickerStyle(.segmented)
             .disabled(isRunning)
+            if model.outputFormat == .gif && model.engine == .metal {
+                Text("GIF 使用 Rust 引擎和经典点击放大。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            }
             if model.project?.webcamURL != nil {
                 VStack(alignment: .leading, spacing: 5) {
                     Toggle("去掉画中画背景（ANE）", isOn: $model.cutout)
@@ -30,8 +38,8 @@ struct ExportSheet: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
             }
-            if !model.toolchain.problems.isEmpty {
-                Text(model.toolchain.problems.joined(separator: "\n"))
+            if !issues.isEmpty {
+                Text(issues.joined(separator: "\n"))
                     .font(.system(size: 12)).foregroundStyle(Theme.bad)
             }
             log
@@ -43,7 +51,7 @@ struct ExportSheet: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(isRunning ? "导出中…" : "选择位置并导出") { pickAndExport() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isRunning || !model.toolchain.isReady)
+                    .disabled(isRunning || !issues.isEmpty)
             }
         }
         .padding(20)

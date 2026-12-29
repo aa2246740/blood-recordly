@@ -802,19 +802,40 @@ def cmd_export(project_path: str, output: str, engine_name: str, cutout: Optiona
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="studio.py", description="双镜：用 Blood 或 Rust 引擎导出与预览")
+    p = argparse.ArgumentParser(prog="studio.py", description="双镜视频导出与预览")
     sub = p.add_subparsers(dest="cmd", required=True)
     ex = sub.add_parser("export", help="把工程导出为 mp4 或 gif")
     ex.add_argument("project")
     ex.add_argument("output")
-    ex.add_argument("--engine", required=True, choices=ENGINES)
+    ex.add_argument("--engine", required=True, choices=(*ENGINES, "metal"))
     ex.add_argument("--cutout", choices=MASK_DEVICES, help="移除画中画背景，选择 Vision 主阶段设备")
     pv = sub.add_parser("preview", help="渲染源视频某一秒的一帧 PNG")
     pv.add_argument("project")
     pv.add_argument("output")
-    pv.add_argument("--engine", required=True, choices=ENGINES)
+    pv.add_argument("--engine", required=True, choices=(*ENGINES, "metal"))
     pv.add_argument("--time", required=True, type=float)
+    for command in (ex, pv):
+        command.add_argument("--camera", choices=("recordly", "classic"), help="硬件引擎的运镜模式")
+    ex.add_argument("--dump-camera", help="将硬件引擎的逐帧运镜数据写入 JSON")
     return p
+
+
+def run_metal(args: argparse.Namespace) -> int:
+    executable = os.path.join(REPO_ROOT, ".build", "duojing-export")
+    command = [executable, args.cmd, args.project, args.output]
+    if args.camera:
+        command.extend(["--camera", args.camera])
+    if args.cmd == "preview":
+        command.extend(["--time", str(args.time)])
+    else:
+        if args.cutout:
+            command.extend(["--cutout", args.cutout])
+        if args.dump_camera:
+            command.extend(["--dump-camera", args.dump_camera])
+    try:
+        os.execv(executable, command)
+    except OSError as error:
+        raise StudioError(f"无法启动硬件导出器，请先执行 make engines（{error.strerror}）") from None
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -823,6 +844,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.path.insert(0, here)
     try:
         args = build_parser().parse_args(argv)
+        if args.engine == "metal":
+            if args.cmd == "preview" or not args.output.lower().endswith(".gif"):
+                return run_metal(args)
+            args.engine = "rust"
+            progress("GIF 使用 Rust 引擎和经典点击放大。")
+        if args.camera == "recordly" or getattr(args, "dump_camera", None):
+            raise StudioError("连续跟镜与轨迹导出需要使用 --engine metal 和 MP4 或 PNG")
         if args.cmd == "export":
             cmd_export(args.project, args.output, args.engine, args.cutout)
         else:

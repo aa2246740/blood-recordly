@@ -87,7 +87,7 @@ struct WelcomeView: View {
                     .foregroundStyle(Theme.blue)
             }
             if model.toolchain.problems.isEmpty {
-                Text("python3、ffmpeg、studio.py 与两份引擎库都可以找到。")
+                Text("硬件预览和 MP4 导出已就绪。")
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)
             } else {
                 ForEach(model.toolchain.problems, id: \.self) { item in

@@ -36,7 +36,7 @@ FLAG_MANUAL_ZOOM = 8
 KNOWN_KEYS = {
     "input", "trace", "start", "end", "speed", "fps", "width", "zoom", "padding",
     "radius", "top", "bottom", "smoothing", "cursor", "autoZoom", "audio",
-    "manual", "captions", "webcam",
+    "manual", "captions", "webcam", "cameraMode",
 }
 
 
@@ -73,6 +73,7 @@ class Project:
     smoothing: int = 65
     cursor: bool = True
     auto_zoom: bool = True
+    camera_mode: str = "recordly"
     audio: bool = True
     manual: List[ManualZoom] = field(default_factory=list)
     captions: List[Caption] = field(default_factory=list)
@@ -189,6 +190,9 @@ def project_from_dict(data, path: str) -> Project:
     p.smoothing = _int(data, "smoothing", 65, 0, 95)
     p.cursor = _bool(data, "cursor", True)
     p.auto_zoom = _bool(data, "autoZoom", True)
+    p.camera_mode = data.get("cameraMode", "recordly")
+    if p.camera_mode not in ("recordly", "classic"):
+        raise StudioError("工程文件的 cameraMode 只能填 recordly 或 classic")
     p.audio = _bool(data, "audio", True)
 
     manual = data.get("manual") or []

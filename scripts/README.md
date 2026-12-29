@@ -1,5 +1,22 @@
 # 导出与预览
 
+在 Apple 芯片 Mac 上运行 `make engines` 后，可以直接用原生导出器，也可以通过 `studio.py --engine metal` 调用。硬件导出器和预览共用 Rust 轨迹、Metal 合成和 CoreText 字幕。MP4 采用 H.264、NV12 视频范围和 BT.709 标记。
+
+```sh
+.build/duojing-export warmup
+.build/duojing-export export 工程.json 成片.mp4 --camera recordly --dump-camera 运镜.json
+.build/duojing-export preview 工程.json 预览.png --camera classic --time 1.25
+python3 scripts/studio.py export 工程.json 成片.mp4 --engine metal --camera recordly
+```
+
+`--camera` 仅覆盖当前调用。没有指定时读取工程的 `cameraMode`，缺省值为 `recordly`。连续模式使用成片的时间轴，将间隔不超过 2.5 秒的点击分组。每组提前推进，拉远时锁定跟随目标。手动焦点区间保留给手动镜头。经典模式沿用点击后的放大曲线。两种模式都遵循工程的目标倍率。
+
+`--dump-camera` 输出逐帧 JSON 数组。时间以成片毫秒计，坐标以左上角为原点归一化。焦点是完整放大时的锚点，`scale` 是该帧实际倍率。`click_age_ms` 为 -1 时不画点击波纹。C 接口见 [CameraTrack.h](../mac/Tools/CameraTrack.h)。
+
+构建时会执行一次 `warmup`，默认把 Metal 缓存放在用户缓存目录下的 `shuangjing` 中，可用 `DUOJING_METAL_CACHE` 指定其他目录。原生导出器在标准输出报告秒数。解码、GPU、编码和写入并行工作，分项耗时不能相加。硬件不支持指定编码时会提示错误。
+
+## 兼容引擎
+
 `scripts/studio.py` 用 Python 调度时间轴和 FFmpeg。所选的 Blood 或 Rust 引擎先用 `render_frame` 绘制主画面，再用 `blit_rgba` 依次叠加摄像头和字幕。
 
 需要 Python 3.9 或更高版本（只用标准库）以及 PATH 中的 `ffmpeg` 和 `ffprobe`。导出 MP4 需要 FFmpeg 支持 `libx264`，烧录字幕还需要 macOS 自带的 `osascript` 和 AppKit。两端的像素混合均无第三方依赖。
@@ -16,7 +33,7 @@ python3 scripts/studio.py export 工程.json 成片.gif --engine rust
 python3 scripts/studio.py preview 工程.json 一帧.png --engine rust --time 1.25
 ```
 
-`--engine` 只能是 `blood` 或 `rust`。导出 `.mp4` 使用 H.264，导出 `.gif` 使用调色板。`--time` 是源视频上的秒数。预览时间刚好在剪辑末尾或因舍入超出不超过 1 毫秒时，显示最后一帧。
+`--engine blood` 和 `--engine rust` 保留经典放大。用 `metal` 导出 GIF 时会切换到 Rust。导出 `.mp4` 使用 H.264，导出 `.gif` 使用调色板。`--time` 是源视频上的秒数。预览时间刚好在剪辑末尾或因舍入超出不超过 1 毫秒时，显示最后一帧。
 
 ## 真人画中画抠像
 
@@ -28,7 +45,7 @@ python3 scripts/studio.py export 工程.json 抠像.mp4 --engine rust --cutout a
 
 `--cutout` 省略时保留摄像头原画。可以指定 `ane`、`cpu`、`gpu`，也可以用 `auto` 由系统调度。指定设备只影响 Vision 人物分割的主阶段。如果系统未提供所选设备，会提示错误。普通导出和单帧预览不加载这个模块。
 
-导出时按画中画实际尺寸推理，用预测的遮罩乘以原图透明度。头发和耳机等边缘可能有误差，卡通形象容易被漏掉。整段没有一帧出现透明度达 50% 的前景像素时，程序会停止导出并保留旧文件。
+导出时按画中画实际尺寸推理，用预测的遮罩乘以原图透明度。头发和耳机等边缘可能有误差，卡通形象容易被漏掉。兼容引擎在整段都没有识别到前景时会停止导出。硬件引擎直接对摄像头视频帧做分割，画面中没有人物时可能看不到画中画。
 
 ## 输出和取消
 
@@ -53,7 +70,8 @@ UTF-8 的 JSON，扩展名 `.json` 或 `.duojing`。除了 `input`，字段都�
 | `top` / `bottom` | 背景上下颜色，`#RRGGBB` | `#4657BA` / `#181531` |
 | `smoothing` | 光标平滑，0 到 95 | 65 |
 | `cursor` | 是否画光标 | true |
-| `autoZoom` | 点击后是否自动推进 | true |
+| `autoZoom` | 是否自动推进 | true |
+| `cameraMode` | 硬件引擎的运镜方式，`recordly` 连续跟镜或 `classic` 点击放大 | `recordly` |
 | `audio` | 是否保留并混合全部音轨 | true |
 | `manual` | 手动焦点 `[{start,end,x,y}]`，归一化坐标，区间内隐藏光标 | `[]` |
 | `captions` | 字幕 `[{start,end,text}]`，时间是源视频秒数 | `[]` |
@@ -85,6 +103,7 @@ MP4 边渲染边送进一个编码进程，不把整段原始像素写到磁盘�
 
 ```sh
 python3 scripts/test_studio.py
+make test-native
 ```
 
 测试会加载两个真实引擎，核对像素混合、变帧率取样、摄像头同步、片尾预览和取消清理。双音轨样本会检查导出后是否同时保留 440 Hz 和 660 Hz。测试不跑完整基准。

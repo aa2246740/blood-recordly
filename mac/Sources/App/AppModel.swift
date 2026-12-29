@@ -37,7 +37,7 @@ final class AppModel: ObservableObject {
     @Published var motion = MotionTimeline.empty
     @Published var playhead: Double = 0
     @Published var playing = false
-    @Published var engine: RenderEngine = .blood
+    @Published var engine: RenderEngine = .metal
     @Published var outputFormat: OutputFormat = .mp4
     @Published var cutout = false
     @Published var toolchain = Toolchain.detect()
@@ -189,7 +189,7 @@ final class AppModel: ObservableObject {
         let w = Int(sourceSize.width)
         let h = Int(sourceSize.height)
         let dur = max(0, clipEnd - p.start)
-        motion = MotionTimeline.build(project: p, trace: trace, width: w, height: h, duration: dur)
+        motion = MotionTimeline.build(project: p, trace: trace, width: w, height: h, duration: dur, engine: engine)
     }
 
     func setPlayhead(_ t: Double) {
@@ -304,8 +304,8 @@ final class AppModel: ObservableObject {
         let runner = ProcessRunner()
         exporter = runner
         exportPhase = .running
+        let engine: RenderEngine = outputFormat == .gif && self.engine == .metal ? .rust : self.engine
         exportLog = ["正在用 \(engine.displayName) 导出 \(outputFormat.displayName)…"]
-        let engine = self.engine
         let cutout = self.cutout && p.webcamURL != nil
         Task { [weak self] in
             guard let self else { return }
