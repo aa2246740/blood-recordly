@@ -47,10 +47,10 @@ test-engines: engines
 	@$(ENV) --require-blood -- bash blood/build.sh test
 	@$(ENV) --require-rust -- bash rust/build.sh test
 
-test-timeline: engines
+test-timeline: engines fixture
 	@$(ENV) -- python3 timeline/test_plan.py
 
-test-studio: engines
+test-studio: engines fixture
 	@$(ENV) --require-ffmpeg -- python3 scripts/test_studio.py
 
 test: test-engines test-timeline test-studio
