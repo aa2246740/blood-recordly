@@ -468,6 +468,9 @@ def _verify_output_pair(
             ),
         )
 
+    if not audio_hash_match:
+        return (False, summary, "两份成片解码后的 PCM 音频不一致")
+
     return (True, summary, None)
 
 

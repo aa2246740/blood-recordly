@@ -10,7 +10,7 @@
 # 1. 快速烟雾校验与短基准（数秒级，适合本地开发回归）
 python3 bench/run.py --quick
 
-# 2. 完整验收与发布态基准（云端/独立验收使用，M4 Pro 上控制在 5 分钟内）
+# 2. 完整验收与发布态基准
 python3 bench/run.py
 ```
 
@@ -50,7 +50,7 @@ python3 bench/run.py --only e2e            # 仅跑 scripts/studio.py export 端
 
 - **零外部媒体依赖**：使用 `ffmpeg` 的 `testsrc2` + `sine` 滤镜现场生成带双声道 AAC 音轨的合成源 MP4（完整模式 `1920×1080 @ 30fps, 3.0s`；`--quick` 模式 `640×360 @ 30fps, 1.0s`），配合生成的 `trace.csv` 与 `project.json`（含自动缩放、手动缩放段、留白圆角、渐变、光标平滑与音轨保留）。
 - **公平配对计时**：预热各 1 次后，以 **AB / BA 配对交替**执行 `python3 scripts/studio.py export PROJECT.json OUTPUT.mp4 --engine blood|rust`（完整模式 `6` 轮配对，快速模式 `2` 轮配对），仅计时子进程墙钟耗时。
-- **计时外验片**：每轮导出结束后，用 `ffprobe` 与 `ffmpeg` 解码校验输出视频分辨率、时长、精确解码帧数、整片解码 RGBA SHA-256 一致性（不一致时定位首个差异帧号）以及音轨存在性与 PCM 解码完整性。
+- **计时外验片**：每轮导出结束后，用 `ffprobe` 与 `ffmpeg` 解码校验输出视频分辨率、时长、精确解码帧数、整片解码 RGBA SHA-256 一致性（不一致时定位首个差异帧号）以及音轨存在性、PCM 解码完整性和逐样本一致性。画面或声音有差异时，该轮失败。
 
 ### 4. 统计口径与诚实表述
 

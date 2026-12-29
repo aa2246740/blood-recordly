@@ -14,4 +14,4 @@
 | [视频合成](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/lib/exporter/modernFrameRenderer.ts) | 两版分别实现 CPU 单线程取景、采样、渐变、留白和圆角。统一用整数运算和最近邻采样，便于逐像素比较，放大时文字边缘会有锯齿。 |
 | [渲染与导出](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/lib/exporter/modernVideoExporter.ts) | 共享 FFmpeg 读写媒体。整段导出包含解码、传帧和编码开销，不能从单帧吞吐量直接推算。 |
 
-双镜的项目格式独立于上游。测试只回答两份实现处理相同素材时的速度差异。没有计时上游 Electron 或 Metal 程序，结果也无法衡量屏幕捕获丢帧、交互延迟或不同语言的一般性能。
+双镜的项目格式独立于上游。[时间线基准](../baseline/)直接计时原版处理已整理点击的分组和排期代码。画面与导出测试只比较两份独立实现处理相同素材时的速度。没有计时上游 Electron 或 Metal 程序，结果也无法衡量屏幕捕获丢帧、交互延迟或不同语言的一般性能。

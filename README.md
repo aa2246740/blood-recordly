@@ -50,7 +50,7 @@ python3 scripts/studio.py export .build/edited.duojing .build/edited.mp4 --engin
 
 | 功能 | 代码 |
 | --- | --- |
-| 点击分组、手动区间避让、镜头推进与拉远、指针平滑、波纹、裁切、取样、渐变背景与圆角 | [Blood](blood/) 和 [Rust](rust/) 分别实现 |
+| 点击分组、手动区间避让、镜头推进与拉远、指针平滑、波纹、裁切、取样、渐变背景、圆角、字幕与画中画混合 | [Blood](blood/) 和 [Rust](rust/) 分别实现 |
 | 录屏、光标采集、工程编辑与预览界面 | 共用 [macOS 原生应用](mac/) |
 | 文件读取、时间轴和媒体编解码 | 共用 [导出工具](scripts/) 和 FFmpeg |
 | 把相邻点击整理成可编辑的运镜片段 | [时间线工具](timeline/) 调用所选引擎 |
@@ -64,6 +64,8 @@ make test
 make quick
 make bench
 python3 bench/zoom_bench.py
+# 与 Recordly 对照时还需 Node.js 22.13 或更高版本
+python3 baseline/run.py
 ```
 
 快速检查适合确认整套流程能跑通。正式实验要先比对状态、像素和解码后的视频，再看多轮耗时。详细参数见[实验方法](bench/)。
@@ -71,6 +73,7 @@ python3 bench/zoom_bench.py
 - 每帧耗时只计引擎调用，分别测 1080p 和 4K。
 - 整段导出使用 3 秒的 1080p 带音轨素材，计入进程启动、读写、解码和编码。
 - 时间线单独测处理一万次点击并生成运镜建议的耗时。
+- [原版对照](baseline/)直接运行固定版本的 Recordly 时间线函数。三版先逐段比对时间和焦点，计时只比较已获得点击列表后的工作。这个结果不能用来估计整个应用的提速。
 
 ## 许可
 

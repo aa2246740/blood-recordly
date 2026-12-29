@@ -203,7 +203,8 @@ def _build_compact_summary(report: Dict[str, Any]) -> Dict[str, Any]:
                     "max": round(br["max"], 4),
                 },
                 "video_sha256": ver["decoded_video_sha256"][:16],
-                "audio_ok": ver["all_rounds_audio_present"],
+                "audio_sha256": ver["decoded_audio_sha256"][:16],
+                "audio_ok": ver["all_rounds_audio_present"] and ver["all_rounds_audio_hash_match"],
                 "exact": ver["all_rounds_video_hash_exact_blood_vs_rust"],
             }
 
