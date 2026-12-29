@@ -1,5 +1,5 @@
 {
-  "name": "双镜 · Apple Silicon",
+  "name": "metal-rec · Apple Silicon",
   "platform": "macos",
-  "install": "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; xcrun simctl delete unavailable || true; if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg; fi"
+  "install": "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; xcrun simctl delete unavailable || true; if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg; fi; if ! test -f /opt/homebrew/opt/x264/lib/libx264.a && ! test -f /usr/local/opt/x264/lib/libx264.a; then HOMEBREW_NO_AUTO_UPDATE=1 brew install x264; fi"
 }
