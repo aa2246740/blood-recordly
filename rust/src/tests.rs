@@ -8,7 +8,7 @@ use crate::params::{
 use crate::render::{bg_color_at_row, corner_inset};
 use crate::{render_frame, render_frame_safe, suggest_zooms, suggest_zooms_safe};
 
-/// Literal per-pixel reference implementation of `.build/contract.txt` (no shortcuts/fast paths).
+/// Literal per-pixel reference implementation of `docs/engine.md` (no shortcuts/fast paths).
 fn reference_render_frame(
     src: &[u32],
     dst: &mut [u32],
