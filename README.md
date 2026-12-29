@@ -138,6 +138,14 @@ python3 baseline/run.py
 - 时间线单独测处理一万次点击并生成运镜建议的耗时。
 - [原版对照](baseline/)直接运行固定版本的 Recordly 时间线函数。三版先逐段比对时间和焦点，计时只比较已获得点击列表后的工作。这个结果不能用来估计整个应用的提速。
 
-## 许可
+## 致谢（Acknowledgements）
 
-源码按 [AGPL-3.0](LICENSE.md) 提供。外部工具遵循各自许可证。该项目与 Recordly 官方没有隶属关系。
+感谢以下开源项目与作者的启发和贡献：
+
+- **[Recordly](https://github.com/webadderallorg/Recordly)**（由 Young Yu Chen 及社区贡献者维护）：本项目的功能设计、自动运镜思路与基准对照均源于对 Recordly 的学习与研究。
+- **[OpenScreen](https://github.com/siddharthvaddem/openscreen)**（Siddharth Vaddem，MIT 许可）：Recordly 早期的开源起点。
+- **[Blood](https://blood-lang.org/)**、**[Rust](https://www.rust-lang.org/)** 与 **[x264](https://www.videolan.org/developers/x264.html)**：为本项目提供语言对照与高性能编码基础。
+
+## 许可与商标说明
+
+源码按 [AGPL-3.0](LICENSE.md) 提供，外部工具与第三方库遵循各自许可证。本项目（「双镜」）为独立开发的 macOS 录屏与性能研究项目，与 Recordly 官方无隶属或背书关系，遵循其 [TRADEMARKS.md](https://github.com/webadderallorg/Recordly/blob/main/TRADEMARKS.md) 规范，不使用上游的图标、应用标识或托管服务。
