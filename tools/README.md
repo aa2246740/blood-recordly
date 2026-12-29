@@ -9,7 +9,7 @@
 初始化或复用隔离工具链，并检查系统依赖：
 
 - **Blood `v0.0.26`**：优先复用 `PATH` 中已匹配的 `blood 0.0.26`；未命中时从官方发布包下载 `blood-0.0.26-macos-arm64.tar.gz`，强制校验 SHA256 `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`，不剥离根目录直接解压到 `.build/tools/blood/`（保持 `blood` 与 `std-store/` 同级）。
-- **Rust `1.93.0` (minimal)**：优先复用 `PATH` 中已匹配的 `rustc 1.93.0`；未命中时通过官方 `rustup`（`--no-modify-path --profile minimal --default-toolchain 1.93.0`）隔离安装到 `.build/tools/rustup` 与 `.build/tools/cargo`。
+- **Rust `1.101.0` (minimal)**：优先复用 `PATH` 中已匹配的 `rustc 1.101.0`；未命中时通过官方 `rustup`（`--no-modify-path --profile minimal --default-toolchain 1.101.0`）隔离安装到 `.build/tools/rustup` 与 `.build/tools/cargo`。
 - **FFmpeg / ffprobe**：只读检测是否可用（包含动态库可运行性检查）；缺失或损坏时报告并通过提示引导使用 Homebrew 安装或修复（`brew install ffmpeg` / `brew reinstall ffmpeg`）。
 
 常用环境变量覆盖（可选，用于离线或自定义测试）：
@@ -24,7 +24,7 @@ bash tools/setup.sh
 
 ### 2. `tools/env.sh`
 
-按固定优先级解析当前仓库的 Blood `0.0.26` 与 Rust `1.93.0`（优先匹配现有 `PATH`，其次 `.build/tools/`），可 `source` 或以命令包装方式执行：
+按固定优先级解析当前仓库的 Blood `0.0.26` 与 Rust `1.101.0`（优先匹配现有 `PATH`，其次 `.build/tools/`），可 `source` 或以命令包装方式执行：
 
 ```bash
 # 查看当前解析结果

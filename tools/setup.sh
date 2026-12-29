@@ -2,7 +2,7 @@
 # 双镜隔离工具链初始化脚本（make setup）
 # 约束：
 # - 绝不使用 sudo，绝不修改全局环境或用户 shell 配置文件
-# - 先检测 PATH 中是否已有匹配版本的 Blood 0.0.26 与 Rust 1.93.0
+# - 先检测 PATH 中是否已有匹配版本的 Blood 0.0.26 与 Rust 1.101.0
 # - 未命中时按固定版本与 SHA256 在 .build/tools/ 下完成隔离安装
 # - 检测 FFmpeg/ffprobe 可用性，如缺失或损坏则给出 Homebrew 安装/修复提示
 
@@ -16,7 +16,7 @@ BLOOD_VERSION="0.0.26"
 BLOOD_URL="https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz"
 BLOOD_SHA256="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
 
-RUST_VERSION="1.93.0"
+RUST_VERSION="1.101.0"
 RUSTUP_URL="https://sh.rustup.rs"
 
 TMP_ROOT=""
@@ -157,7 +157,7 @@ setup_rust() {
     return 0
   fi
 
-  # 3. 隔离安装 Rust 1.93.0 minimal（--no-modify-path，不改动 ~/.rustup 或 ~/.cargo）
+  # 3. 隔离安装 Rust 1.101.0 minimal（--no-modify-path，不改动 ~/.rustup 或 ~/.cargo）
   mkdir -p "$rhome" "$chome"
 
   if [ -x "$chome/bin/rustup" ]; then

@@ -19,7 +19,7 @@ DUOJING_ROOT="$(cd "$_duojing_script_dir/.." && pwd)"
 DUOJING_TOOLS_DIR="${DUOJING_TOOLS_DIR:-$DUOJING_ROOT/.build/tools}"
 
 DUOJING_BLOOD_VERSION="0.0.26"
-DUOJING_RUST_VERSION="1.93.0"
+DUOJING_RUST_VERSION="1.101.0"
 
 _duojing_match_blood_bin() {
   local bin="$1"

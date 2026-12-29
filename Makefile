@@ -13,7 +13,7 @@ help:
 	@echo "双镜（Blood / Rust 双引擎项目）构建与演示指令"
 	@echo ""
 	@echo "常用目标："
-	@echo "  make setup      检测 PATH 匹配工具或安装隔离工具链到 .build/tools/（Blood 0.0.26、Rust 1.93.0 minimal），并检测 FFmpeg"
+	@echo "  make setup      检测 PATH 匹配工具或安装隔离工具链到 .build/tools/（Blood 0.0.26、Rust 1.101.0 minimal），并检测 FFmpeg"
 	@echo "  make engines    编译发布版双引擎动态库 -> .build/blood.dylib、.build/rust.dylib"
 	@echo "  make app        在双引擎就绪后构建 macOS 原生应用 -> .build/双镜.app"
 	@echo "  make test       运行 Blood/Rust 单元测试、timeline/test_plan.py 与 scripts/test_studio.py"
