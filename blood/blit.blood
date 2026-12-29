@@ -1,0 +1,60 @@
+namespace duojing
+
+/// Straight alpha over an opaque channel, rounded to nearest. Numerator <= 65152.
+@inline
+@overflow(wrap)
+priv fn blend_channel(src: u32, dst: u32, alpha: u32) -> u32 {
+    ((src & 255u32) * alpha + (dst & 255u32) * (255u32 - alpha) + 127u32) / 255u32
+}
+
+/// Composite a packed little-endian RGBA layer over the rendered frame at (x, y).
+/// Lengths count pixels. Validate before writing and clip in signed 64-bit coordinates.
+@export("blit_rgba")
+pub fn blit_rgba(
+    src: [u32],
+    mut dst: [u32],
+    sw: u32,
+    sh: u32,
+    dw: u32,
+    dh: u32,
+    x: i32,
+    y: i32,
+) -> i32 {
+    if sw == 0u32 || sh == 0u32 || dw == 0u32 || dh == 0u32
+        || src.len() != sw.to_u64() * sh.to_u64()
+        || dst.len() != dw.to_u64() * dh.to_u64()
+    {
+        return 0i32
+    }
+    let x0 = std.num.max(0i64, x.to_i64())
+    let y0 = std.num.max(0i64, y.to_i64())
+    let x1 = std.num.min(dw.to_i64(), x.to_i64() + sw.to_i64())
+    let y1 = std.num.min(dh.to_i64(), y.to_i64() + sh.to_i64())
+    if x0 >= x1 || y0 >= y1 {
+        return 1i32
+    }
+
+    let width = (x1 - x0).to_u64()
+    let row = y0
+    while row < y1 {
+        let s = (row - y.to_i64()).to_u64() * sw.to_u64() + (x0 - x.to_i64()).to_u64()
+        let d = row.to_u64() * dw.to_u64() + x0.to_u64()
+        let i = 0u64
+        while i < width {
+            let pixel = src[s + i]
+            let a = pixel >> 24u32
+            if a == 255u32 {
+                dst[d + i] = pixel
+            } else if a != 0u32 {
+                let base = dst[d + i]
+                let r = blend_channel(pixel, base, a)
+                let g = blend_channel(pixel >> 8u32, base >> 8u32, a)
+                let b = blend_channel(pixel >> 16u32, base >> 16u32, a)
+                dst[d + i] = r | (g << 8u32) | (b << 16u32) | OPAQUE_ALPHA_MASK
+            }
+            i += 1u64
+        }
+        row += 1i64
+    }
+    1i32
+}

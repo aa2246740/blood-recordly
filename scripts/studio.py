@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """双镜导出与预览。
 
-像素只由 .build/blood.dylib 或 .build/rust.dylib 的 render_frame 产生。
-本脚本负责解码、逐帧喂给引擎、混音、摄像头画中画、字幕烧录和编码。
+Blood 或 Rust 引擎用 render_frame 绘制画面，用 blit_rgba 叠加画中画与字幕。
+本脚本负责调度解码、渲染、字幕光栅化、混音和编码。
 Python 3.9+ 标准库；ffmpeg / ffprobe 从 PATH 查找。
 
 MP4 只开一个编码进程，帧从内存直接写入它的标准输入，不落整段原始像素。
@@ -17,16 +17,18 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from studio_project import (
+    FLAG_CLICK,
     MAX_TIME_MS,
     N_PARAMS,
     N_STATE,
-    Caption,
+    Clip,
     captions_at,
     load_project,
     load_trace,
@@ -71,15 +73,26 @@ class Engine:
             raise StudioError(f"无法加载引擎 {self.path}：{exc}") from None
         try:
             fn = lib.render_frame
+            blit = lib.blit_rgba
         except AttributeError:
-            raise StudioError(f"引擎 {self.path} 没有导出 render_frame") from None
+            raise StudioError(f"引擎 {self.path} 缺少 render_frame 或 blit_rgba，请重新执行 make engines") from None
         fn.argtypes = [U32Ptr, ctypes.c_size_t, U32Ptr, ctypes.c_size_t,
                        U32Ptr, ctypes.c_size_t, U32Ptr, ctypes.c_size_t]
         fn.restype = ctypes.c_int32
         self._fn = fn
+        blit.argtypes = [U32Ptr, ctypes.c_size_t, U32Ptr, ctypes.c_size_t,
+                         U32, U32, U32, U32, ctypes.c_int32, ctypes.c_int32]
+        blit.restype = ctypes.c_int32
+        self._blit = blit
 
     def render(self, src, dst, params, state) -> int:
         return int(self._fn(src, len(src), dst, len(dst), params, N_PARAMS, state, N_STATE))
+
+    def blit(self, dst: ctypes.Array, dw: int, dh: int, src: ctypes.Array,
+             sw: int, sh: int, x: int, y: int) -> None:
+        rc = self._blit(src, len(src), dst, len(dst), sw, sh, dw, dh, x, y)
+        if rc != 1:
+            raise StudioError(f"引擎 {self.name} 无法叠加 {sw}x{sh} 图层（blit_rgba 返回 {rc}）")
 
 
 def StudioErrorName(name: str):
@@ -166,7 +179,6 @@ class VideoInfo:
         if duration <= 0:
             raise StudioError(f"无法确定视频时长：{path}")
         self.duration = duration
-        self.fps = rate if rate > 0 else (nb / duration if nb else 30.0)
         self.audios = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
         self.stream = video
 
@@ -178,139 +190,80 @@ def atomic_replace(tmp: str, dest: str) -> None:
     os.replace(tmp, dest)
 
 
-class RawPipe:
-    """把原始 RGBA 流交给一个 ffmpeg 进程。"""
-
-    def __init__(self, cmd: Sequence[str]) -> None:
-        try:
-            self.proc = subprocess.Popen(list(cmd), stdin=subprocess.PIPE,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        except OSError as exc:
-            raise StudioError(f"无法启动 ffmpeg：{exc.strerror or exc}") from None
-        self._stdin = self.proc.stdin
-
-    def write(self, data) -> None:
-        assert self._stdin is not None
-        try:
-            self._stdin.write(data)
-        except BrokenPipeError:
-            self._fail("编码进程提前退出")
-
-    def close(self, what: str) -> None:
-        if self._stdin is not None:
+def stop_pipe(proc: subprocess.Popen) -> None:
+    """取消时先停掉子进程，再关管道，避免 MP4 的 stdin 在刷新时卡住。"""
+    if proc.poll() is None:
+        proc.kill()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
             try:
-                self._stdin.close()
+                stream.close()
             except BrokenPipeError:
                 pass
-            self._stdin = None
-        err = b""
-        if self.proc.stderr is not None:
-            err = self.proc.stderr.read()
-        rc = self.proc.wait()
-        if rc != 0:
-            lines = err.decode("utf-8", "replace").strip().splitlines()
-            tail = lines[-1] if lines else ""
-            raise StudioError(what + (f"：{tail}" if tail else f"（退出码 {rc}）"))
-
-    def _fail(self, what: str) -> None:
-        err = b""
-        if self.proc.stderr is not None:
-            err = self.proc.stderr.read()
-        try:
-            self.proc.wait(timeout=10)
-        except Exception:
-            self.proc.kill()
-        lines = err.decode("utf-8", "replace").strip().splitlines()
-        tail = lines[-1] if lines else ""
-        raise StudioError(what + (f"：{tail}" if tail else ""))
+    proc.wait()
 
 
 # ---------------------------------------------------------------------------
-# 解码：一次只保留当前帧
+# 解码：主画面和摄像头共用同一条源时间轴
 # ---------------------------------------------------------------------------
 
 class FrameDecoder:
-    """把视频按顺序解码成 RGBA 字节。scale 在 ffmpeg 里做，Python 不存整段。"""
+    """按时间戳取样，直接读进引擎的 RGBA 数组。下一次读取会复用同一块内存。"""
 
-    def __init__(self, ffmpeg: str, path: str, width: int, height: int) -> None:
+    def __init__(self, ffmpeg: str, info: VideoInfo, width: int, height: int,
+                 clip: Clip, hold_last: bool = False) -> None:
+        self.ffmpeg = ffmpeg
+        self.info = info
+        self.clip = clip
         self.width = width
         self.height = height
-        self.nbytes = width * height * 4
-        cmd = [ffmpeg, "-v", "error", "-i", path, "-an", "-sn", "-dn",
-               "-vf", f"scale={width}:{height}:flags=bilinear,format=rgba",
+        self.hold_last = hold_last
+        self._pixels = (U32 * (width * height))()
+        self._proc: Optional[subprocess.Popen] = None
+        self.index = 0
+
+    def _start(self, index: int) -> None:
+        # 从目标时间之前的关键帧开始，保留原始时间戳和跨过剪辑起点的静止帧。
+        start = self.clip.source_time(index)
+        if self.hold_last:
+            start = min(start, max(0.0, self.info.duration - 1e-6))
+        # 时间基取输出帧率的整数倍，避免 1/30 秒等边界被微秒舍入推迟一帧。
+        ticks = self.clip.fps * 1_000_000
+        # 源帧只从其时间戳之后的第一个采样点生效。相邻采样点相隔 speed / fps 秒。
+        filters = [
+            f"settb=1/{ticks}", f"setpts=PTS-{round(start * ticks)}",
+            f"fps={self.clip.fps}/{self.clip.speed}:start_time=0:round=up",
+            f"scale={self.width}:{self.height}:flags=bilinear", "format=rgba",
+        ]
+        if self.hold_last:
+            filters.insert(0, "tpad=stop_mode=clone:stop=-1")
+        cmd = [self.ffmpeg, "-v", "error", "-copyts", "-start_at_zero", "-noaccurate_seek",
+               "-ss", f"{max(0.0, start - 0.001):.6f}", "-i", self.info.path,
+               "-map", "0:v:0", "-vf", ",".join(filters), "-frames:v", str(self.clip.frame_count - index),
                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
         try:
             self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as exc:
-            raise StudioError(f"无法启动 ffmpeg 解码 {path}：{exc.strerror or exc}") from None
-        self._out = self._proc.stdout
-        self.index = 0
-        self.exhausted = False
-        self._closed = False
+            raise StudioError(f"无法启动 ffmpeg 解码 {self.info.path}：{exc.strerror or exc}") from None
+        self.index = index
 
-    def next_frame(self) -> Optional[bytes]:
-        if self.exhausted:
-            return None
-        assert self._out is not None
-        data = self._out.read(self.nbytes)
-        if len(data) < self.nbytes:
-            self.exhausted = True
-            if data:
-                raise StudioError("视频解码提前结束，读到了不完整的一帧")
-            return None
-        self.index += 1
-        return data
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._proc.poll() is None:
-            self._proc.kill()
-        try:
-            if self._proc.stdout:
-                self._proc.stdout.close()
-            if self._proc.stderr:
-                self._proc.stderr.close()
-            self._proc.wait(timeout=10)
-        except Exception:
-            try:
-                self._proc.kill()
-                self._proc.wait(timeout=5)
-            except Exception:
-                pass
-
-    def frame_at(self, index: int) -> bytes:
+    def frame_at(self, index: int) -> ctypes.Array:
+        if self._proc is None:
+            self._start(index)
         if index < self.index - 1:
             raise StudioError("内部错误：解码器不能回退")
-        frame = None
+        assert self._proc is not None and self._proc.stdout is not None
         while self.index <= index:
-            frame = self.next_frame()
-            if frame is None:
-                raise StudioError(f"视频在第 {self.index} 帧结束，无法取第 {index} 帧")
-        assert frame is not None
-        return frame
-
-
-class WebcamSampler:
-    """摄像头按成片帧号顺序取样。素材短于成片时停在最后一帧。"""
-
-    def __init__(self, ffmpeg: str, path: str, width: int, height: int) -> None:
-        self.dec = FrameDecoder(ffmpeg, path, width, height)
-        self._last: Optional[bytes] = None
-        self._filled = 0
-
-    def frame_for(self, out_index: int) -> Optional[bytes]:
-        while self._filled <= out_index:
-            nxt = self.dec.next_frame()
-            if nxt is None:
-                break
-            self._last = nxt
-            self._filled += 1
-        return self._last
+            if self._proc.stdout.readinto(self._pixels) != ctypes.sizeof(self._pixels):
+                detail = self._proc.stderr.read().decode("utf-8", "replace").strip().splitlines()
+                raise StudioError(f"无法解码第 {self.index} 帧" + (f"：{detail[-1]}" if detail else ""))
+            self.index += 1
+        return self._pixels
 
     def close(self) -> None:
-        self.dec.close()
+        if self._proc is not None:
+            stop_pipe(self._proc)
+            self._proc = None
 
 
 # ---------------------------------------------------------------------------
@@ -387,9 +340,9 @@ class CaptionBank:
         self._js = os.path.join(work, "caption.js")
         with open(self._js, "w", encoding="utf-8") as f:
             f.write(_CAPTION_JS)
-        self._cache: Dict[str, Tuple[bytes, int, int]] = {}
+        self._cache: Dict[str, Tuple[ctypes.Array, int, int]] = {}
 
-    def get(self, text: str) -> Optional[Tuple[bytes, int, int]]:
+    def get(self, text: str) -> Optional[Tuple[ctypes.Array, int, int]]:
         if not text:
             return None
         hit = self._cache.get(text)
@@ -411,44 +364,13 @@ class CaptionBank:
                    "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], timeout=30)
         if raw.returncode != 0 or len(raw.stdout) != w * h * 4:
             raise StudioError("字幕 PNG 解成原始像素失败")
-        self._cache[text] = (raw.stdout, w, h)
+        self._cache[text] = ((U32 * (w * h)).from_buffer_copy(raw.stdout), w, h)
         return self._cache[text]
 
 
 # ---------------------------------------------------------------------------
-# 像素叠层（原地，只改被盖住的行）
+# 画中画布局
 # ---------------------------------------------------------------------------
-
-def blit(dst: bytearray, dw: int, dh: int, src: bytes, sw: int, sh: int, x: int, y: int) -> None:
-    """把 RGBA 图层按 alpha 叠到目标上。目标与图层都是行优先 RGBA。"""
-    if x >= dw or y >= dh or x + sw <= 0 or y + sh <= 0:
-        return
-    x0 = max(0, x)
-    y0 = max(0, y)
-    x1 = min(dw, x + sw)
-    y1 = min(dh, y + sh)
-    for row in range(y0, y1):
-        sy = row - y
-        d0 = (row * dw + x0) * 4
-        s0 = (sy * sw + (x0 - x)) * 4
-        span = (x1 - x0) * 4
-        block = src[s0:s0 + span]
-        # 全不透明时直接覆盖，半透明才逐像素混合。
-        if all(block[i] == 255 for i in range(3, span, 4)):
-            dst[d0:d0 + span] = block
-            continue
-        for i in range(0, span, 4):
-            a = block[i + 3]
-            if a == 0:
-                continue
-            if a == 255:
-                dst[d0 + i:d0 + i + 4] = block[i:i + 4]
-                continue
-            inv = 255 - a
-            for c in range(3):
-                dst[d0 + i + c] = (block[i + c] * a + dst[d0 + i + c] * inv + 127) // 255
-            dst[d0 + i + 3] = 255
-
 
 def _even(n: int) -> int:
     return n - (n % 2)
@@ -491,11 +413,10 @@ def mix_audio(ffmpeg: str, info: VideoInfo, clip, dest_wav: str) -> bool:
         return False
     duration = clip.out_duration
     span = clip.end - clip.start
-    inputs: List[str] = []
+    inputs = ["-ss", f"{clip.start:.6f}", "-t", f"{span:.6f}", "-i", info.path]
     filters: List[str] = []
     for i in range(len(info.audios)):
-        inputs += ["-ss", f"{clip.start:.6f}", "-t", f"{span:.6f}", "-i", info.path]
-        chain = f"[{i}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo"
+        chain = f"[0:a:{i}]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo"
         if abs(clip.speed - 1.0) > 1e-6:
             chain += "," + _atempo_chain(clip.speed)
         chain += f",apad=whole_dur={duration:.6f},atrim=0:{duration:.6f},asetpts=PTS-STARTPTS[a{i}]"
@@ -550,19 +471,13 @@ class Job:
         return self.clip.frame_count
 
     def frame_index_at(self, src_s: float) -> int:
-        if src_s < self.clip.start or src_s >= self.clip.end:
+        # 界面把播放头四舍五入到毫秒，允许片尾略微越界。
+        if not math.isfinite(src_s) or src_s < self.clip.start or src_s > self.clip.end + 1e-3:
             raise StudioError(
                 f"--time {src_s:g} 不在剪辑范围 {self.clip.start:g}..{self.clip.end:g} 秒内")
         rel = (src_s - self.clip.start) / self.clip.speed
         index = int(math.floor(rel * self.clip.fps + 1e-9))
         return max(0, min(self.nframes() - 1, index))
-
-    def source_index(self, out_index: int) -> int:
-        last = max(0, int(math.floor((self.info.duration - 1e-6) * self.info.fps)))
-        idx = int(math.floor(self.clip.source_time(out_index) * self.info.fps + 1e-9))
-        if idx < 0:
-            return 0
-        return last if idx > last else idx
 
 
 # ---------------------------------------------------------------------------
@@ -577,21 +492,19 @@ class Renderer:
         self.w = job.w
         self.h = job.h
         self.n = self.w * self.h
-        self.src = (U32 * self.n)()
         self.dst = (U32 * self.n)()
+        self._view = memoryview(self.dst).cast("B")
         self.params = (U32 * N_PARAMS)()
         self.state = (U32 * N_STATE)()
-        self.decoder = FrameDecoder(ffmpeg, job.info.path, self.w, self.h)
-        self.cam: Optional[WebcamSampler] = None
+        self.decoder = FrameDecoder(ffmpeg, job.info, self.w, self.h, job.clip)
+        self.cam: Optional[FrameDecoder] = None
         self.pip_box: Optional[Tuple[int, int, int, int]] = None
         if job.webcam is not None:
             pw, ph, px, py = pip_geometry(self.w, self.h, job.planner.padding,
                                           job.webcam.width, job.webcam.height)
             self.pip_box = (pw, ph, px, py)
-            self.cam = WebcamSampler(ffmpeg, job.webcam.path, pw, ph)
+            self.cam = FrameDecoder(ffmpeg, job.webcam, pw, ph, job.clip, hold_last=True)
         self.captions = CaptionBank(ffmpeg, work, self.w) if job.project.captions else None
-        self._held: Optional[bytes] = None
-        self._held_index = -1
         self._cursor = 0  # 下一帧输出序号；状态必须按这个顺序更新
 
     def close(self) -> None:
@@ -599,47 +512,45 @@ class Renderer:
         if self.cam is not None:
             self.cam.close()
 
-    def _engine(self, out_index: int, pixels: bool) -> None:
-        src_i = self.job.source_index(out_index)
-        if pixels:
-            if src_i != self._held_index:
-                self._held = self.decoder.frame_at(src_i)
-                self._held_index = src_i
-            assert self._held is not None
-            ctypes.memmove(self.src, self._held, self.n * 4)
-        else:
-            # 预览追状态：尺寸不变，像素全 0，引擎仍按同样参数更新缩放和平滑。
-            ctypes.memset(self.src, 0, self.n * 4)
+    def _engine(self, out_index: int, src: ctypes.Array) -> None:
         self.job.planner.fill_frame(self.params, self.job.clip, out_index)
         if int(self.params[2]) > MAX_TIME_MS:
             raise StudioError("输出时间超过 24 小时上限")
-        rc = self.job.engine.render(self.src, self.dst, self.params, self.state)
+        rc = self.job.engine.render(src, self.dst, self.params, self.state)
         if rc != 1:
             raise StudioError(f"引擎 {self.job.engine.name} 拒绝了第 {out_index} 帧（render_frame 返回 {rc}）")
 
     def warmup(self, until: int) -> None:
-        """把引擎状态重放到 until 之前。不解码画面，只用空帧。"""
+        """仅重放引擎的 8 个状态值，避免预览时渲染之前的整段画面。"""
+        p, state = self.params, self.state
         while self._cursor < until:
-            self._engine(self._cursor, pixels=False)
+            self.job.planner.fill_frame(p, self.job.clip, self._cursor)
+            # 与两端 render_frame 相同的 Q8 平滑和点击更新，首帧直接使用原始坐标。
+            smooth = p[11] if state[0] else 0
+            state[0], state[1] = 1, p[2]
+            for axis in (0, 1):
+                old, raw = state[2 + axis], p[3 + axis] * 256
+                state[2 + axis] = (old * smooth + raw * (100 - smooth) + 50) // 100
+            if p[5] & FLAG_CLICK:
+                state[4], state[5], state[6], state[7] = 1, p[2], p[3], p[4]
             self._cursor += 1
 
-    def frame(self, out_index: int) -> bytes:
+    def frame(self, out_index: int) -> memoryview:
+        """返回当前帧的视图，下一次渲染前需写出或复制。"""
         if out_index < self._cursor:
             raise StudioError("内部错误：不能回退渲染")
         if out_index > self._cursor:
             self.warmup(out_index)
-        self._engine(out_index, pixels=True)
+        self._engine(out_index, self.decoder.frame_at(out_index))
         self._cursor = out_index + 1
-        buf = bytearray(memoryview(self.dst).cast("B"))
-        self._overlay(buf, out_index)
-        return buf
+        self._overlay(out_index)
+        return self._view
 
-    def _overlay(self, buf: bytearray, out_index: int) -> None:
+    def _overlay(self, out_index: int) -> None:
         if self.cam is not None and self.pip_box is not None:
-            blob = self.cam.frame_for(out_index)
-            if blob is not None:
-                pw, ph, px, py = self.pip_box
-                blit(buf, self.w, self.h, blob, pw, ph, px, py)
+            blob = self.cam.frame_at(out_index)
+            pw, ph, px, py = self.pip_box
+            self.job.engine.blit(self.dst, self.w, self.h, blob, pw, ph, px, py)
         if self.captions is not None:
             text = captions_at(self.job.project.captions, self.job.clip.source_time(out_index))
             layer = self.captions.get(text)
@@ -647,7 +558,7 @@ class Renderer:
                 raw, cw, ch = layer
                 cx = max(0, (self.w - cw) // 2)
                 cy = max(0, self.h - ch - max(12, self.h // 28))
-                blit(buf, self.w, self.h, raw, cw, ch, cx, cy)
+                self.job.engine.blit(self.dst, self.w, self.h, raw, cw, ch, cx, cy)
 
 
 def render_range(job: Job, ffmpeg: str, work: str, start: int, count: int, sink) -> None:
@@ -687,28 +598,29 @@ def encode_mp4(ffmpeg: str, job: Job, work: str, dest: str) -> None:
         cmd += ["-map", "0:v:0"]
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", "-r", str(job.clip.fps), dest]
-    pipe = RawPipe(cmd)
-
-    def sink(blob: bytes) -> None:
-        pipe.write(blob)
-
     try:
-        render_range(job, ffmpeg, work, 0, job.nframes(), sink)
-    except Exception:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise StudioError(f"无法启动 ffmpeg：{exc.strerror or exc}") from None
+    try:
+        assert proc.stdin is not None and proc.stderr is not None
         try:
-            pipe.proc.kill()
-        except Exception:
-            pass
-        raise
-    pipe.close("MP4 编码失败")
+            render_range(job, ffmpeg, work, 0, job.nframes(), proc.stdin.write)
+            proc.stdin.close()
+        except BrokenPipeError:
+            raise StudioError("MP4 编码进程提前退出") from None
+        err = proc.stderr.read()
+        if proc.wait() != 0:
+            lines = err.decode("utf-8", "replace").strip().splitlines()
+            raise StudioError("MP4 编码失败" + (f"：{lines[-1]}" if lines else ""))
+    finally:
+        stop_pipe(proc)
 
 
 def encode_gif(ffmpeg: str, job: Job, work: str, dest: str) -> None:
     raw_path = os.path.join(work, "frames.rgba")
     with open(raw_path, "wb") as raw:
-        def sink(blob: bytes, fh=raw) -> None:
-            fh.write(blob)
-        render_range(job, ffmpeg, work, 0, job.nframes(), sink)
+        render_range(job, ffmpeg, work, 0, job.nframes(), raw.write)
     palette = os.path.join(work, "palette.png")
     common = ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{job.w}x{job.h}",
               "-r", str(job.clip.fps), "-i", raw_path]
@@ -724,7 +636,7 @@ def encode_gif(ffmpeg: str, job: Job, work: str, dest: str) -> None:
         raise StudioError("GIF 编码失败" + (f"：{detail[-1]}" if detail else ""))
 
 
-def write_png(ffmpeg: str, rgba: bytes, w: int, h: int, dest: str) -> None:
+def write_png(ffmpeg: str, rgba: memoryview, w: int, h: int, dest: str) -> None:
     cmd = [ffmpeg, "-y", "-v", "error",
            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w}x{h}", "-i", "pipe:0",
            "-frames:v", "1", dest]
@@ -828,4 +740,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    # 从界面取消和命令行中断都走 KeyboardInterrupt，执行清理管道与临时文件的 finally。
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     sys.exit(main())

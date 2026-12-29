@@ -3,6 +3,6 @@ Package {
     version: "0.1.0"
     caps: []
     ffi: Ffi {
-        symbols: ["render_frame", "suggest_zooms"]
+        symbols: ["render_frame", "suggest_zooms", "blit_rgba"]
     }
 }

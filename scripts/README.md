@@ -1,8 +1,10 @@
 # 导出与预览
 
-`scripts/studio.py` 读取一份工程，把每一帧交给 Blood 或 Rust 引擎绘制，再用 PATH 上的 ffmpeg 封装成片。Python 只做解码、时间轴、混音、画中画和字幕，不自己算缩放和光标。
+`scripts/studio.py` 用 Python 调度时间轴和 FFmpeg。所选的 Blood 或 Rust 引擎先用 `render_frame` 绘制主画面，再用 `blit_rgba` 依次叠加摄像头和字幕。
 
-需要 Python 3.9 或更高版本（只用标准库），以及 PATH 里的 `ffmpeg` 和 `ffprobe`。引擎文件是仓库里的 `.build/blood.dylib` 和 `.build/rust.dylib`。
+需要 Python 3.9 或更高版本（只用标准库）以及 PATH 中的 `ffmpeg` 和 `ffprobe`。导出 MP4 需要 FFmpeg 支持 `libx264`，烧录字幕还需要 macOS 自带的 `osascript` 和 AppKit。两端的像素混合均无第三方依赖。
+
+首次使用或更新引擎后，在仓库根目录执行 `make engines`，用 Blood 0.0.26 和 Rust 1.101.0 生成 `.build/blood.dylib` 和 `.build/rust.dylib`。旧版动态库缺少 `blit_rgba`，需要重新编译。
 
 ## 命令
 
@@ -14,7 +16,9 @@ python3 scripts/studio.py export 工程.json 成片.gif --engine rust
 python3 scripts/studio.py preview 工程.json 一帧.png --engine rust --time 1.25
 ```
 
-`--engine` 只能是 `blood` 或 `rust`。`export` 看输出后缀：`.mp4` 走 H.264，`.gif` 走调色板。`--time` 是源视频上的秒数，必须落在剪辑区间里。已有输出会被原子替换，适合界面写到临时路径再改名。
+`--engine` 只能是 `blood` 或 `rust`。导出 `.mp4` 使用 H.264，导出 `.gif` 使用调色板。`--time` 是源视频上的秒数。预览时间刚好在剪辑末尾或因舍入超出不超过 1 毫秒时，显示最后一帧。
+
+编码成功后才会原子替换已有输出。按 Ctrl+C 或从界面中断导出时，脚本停止 FFmpeg 进程并清理 `.part` 文件和临时目录。
 
 进度和提示在标准错误，一行一条。失败也写到标准错误，以中文说明原因，退出码为 1。
 
@@ -45,15 +49,21 @@ UTF-8 的 JSON，扩展名 `.json` 或 `.duojing`。除了 `input`，字段都�
 
 示例见 [examples/demo/project.json](../examples/demo/project.json)。
 
-## 画面以外的处理
+## 图层混合
 
-剪辑、变速和帧率都换算成引擎的输出时间轴，所以点击放大的节奏跟着成片走，而不是跟着源视频的原始速度。预览某一秒时，会先用空帧把引擎状态重放到那一帧，因此点击之后的缩放和平滑与导出同一帧相同。
+两个引擎的 [`blit_rgba` 接口](../docs/engine.md#字幕与画中画) 接收互不重叠、按行紧密排列的小端 RGBA 数组，长度按像素计。宽高必须为正，长度必须等于各自的宽乘高。成功返回 1，完全在画面外也算成功。尺寸或长度无效时返回 0，目标保持原样。
+
+摄像头画面缩到成片宽度的约 22%，贴在留白内侧的右下角。字幕用 macOS AppKit（`osascript` 调 JXA）按文案各画一次，再叠到底部居中。无需 FFmpeg 的 `drawtext` 和 `libass`。
+
+Python 直接复用解码和渲染缓冲区。`Renderer.frame()` 返回的视图会在下一帧更新，若要保留这一帧，请先用 `bytes()` 复制。
+
+## 时间轴与音频
+
+主画面与摄像头共用源时间轴。成片第 `i` 帧（从 0 开始）对应源视频的 `start + i × speed / fps` 秒。FFmpeg 按实际显示时间戳取样，变帧率录屏保持当前画面直到下一帧出现。摄像头素材提前结束时，停在最后一帧。
+
+点击放大的节奏跟着成片时间走。预览时只重放之前的光标平滑和点击状态，解码器直接定位到目标时间附近的关键帧。
 
 `audio` 为真时，源里的每条音轨都会裁到剪辑区间、按速度伸缩，再混成一条 48 kHz 立体声。没有音轨就只出画面。GIF 不带声音。
-
-摄像头按成片帧率顺序取样，缩到大约画面宽度的 22%，贴在留白内侧的右下角。素材比成片短时停在最后一帧。
-
-这条管线用的 ffmpeg 没有 `drawtext` 和 `libass`。字幕用 macOS CoreText（`osascript` 调 JXA）按文案各画一次，再叠到底部居中。同文案不会重复画。
 
 MP4 边渲染边送进一个编码进程，不把整段原始像素写到磁盘。GIF 需要先统计调色板，原始帧会写到临时目录，用完即删。
 
@@ -63,4 +73,4 @@ MP4 边渲染边送进一个编码进程，不把整段原始像素写到磁盘�
 python3 scripts/test_studio.py
 ```
 
-测试会加载两个真实引擎，并用 ffprobe 检查短片的时长、分辨率、音轨和 GIF。它不跑完整基准。
+测试会加载两个真实引擎，核对像素混合、变帧率取样、摄像头同步、片尾预览和取消清理。双音轨样本会检查导出后是否同时保留 440 Hz 和 660 Hz。测试不跑完整基准。

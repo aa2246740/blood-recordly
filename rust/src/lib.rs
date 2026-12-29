@@ -1,3 +1,4 @@
+mod blit;
 mod overlay;
 mod params;
 mod render;
