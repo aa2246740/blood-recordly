@@ -9,7 +9,7 @@
 | 原工作流 | 双镜的实现与差异 |
 | --- | --- |
 | [屏幕录制](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/electron/native/ScreenCaptureKitRecorder.swift) | 共用 macOS 采集接口，把视频与鼠标轨迹分开保存。 |
-| [寻找交互点](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/components/video-editor/timeline/zoomSuggestionUtils.ts) | 引擎根据点击时刻和坐标运镜，也支持时间段内手动指定焦点。上游还有悬停、输入等推断和点击分组策略。 |
+| [寻找交互点](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/components/video-editor/timeline/zoomSuggestionUtils.ts) | 引擎根据点击时刻和坐标运镜，也支持时间段内手动指定焦点。可通过[时间线工具](../timeline/)把相邻点击分组，避开已有手动区间并保留提前量。 |
 | [绘制光标](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/components/video-editor/videoPlayback/canvasCursorRenderer.ts) | 两版分别计算平滑轨迹和点击波纹，按运镜后的坐标绘制恒定大小的圆形光标。 |
 | [视频合成](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/lib/exporter/modernFrameRenderer.ts) | 两版分别实现 CPU 单线程取景、采样、渐变、留白和圆角。统一用整数运算和最近邻采样，便于逐像素比较，放大时文字边缘会有锯齿。 |
 | [渲染与导出](https://github.com/webadderallorg/Recordly/blob/371804f9f50fb5f469c463f513426c36a3a0ee38/src/lib/exporter/modernVideoExporter.ts) | 共享 FFmpeg 读写媒体。整段导出包含解码、传帧和编码开销，不能从单帧吞吐量直接推算。 |
