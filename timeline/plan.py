@@ -336,21 +336,15 @@ def _seconds(ms):
     return round(ms / 1000, 3)
 
 
-def _one_ms(clip, manual_spans):
-    """向内取整被压没时，贴着成片起点找与手动聚焦不重叠的 1 毫秒。"""
-    lo = _ceil(clip.start_ms)
-    hi = _floor(clip.end_ms)
-    if hi - lo < 1:
+def _one_ms(clip, manual_spans, a, b):
+    """原建议内不足一个整毫秒时，仅尝试保留点击所在的那一毫秒。"""
+    # 轨迹时间是整数毫秒。向内取整后为空的区间至多包含一个整数时刻。
+    k = _ceil(clip.start_ms + a * clip.speed)
+    if k >= clip.start_ms + b * clip.speed or k + 1 > clip.end_ms:
         return None
-    blocked = sorted((max(lo, _ceil(a)), min(hi, _floor(b))) for a, b in manual_spans if _ceil(a) < hi and _floor(b) > lo)
-    cursor = lo
-    for a, b in blocked:
-        if a - cursor >= 1:
-            return (cursor, cursor + 1)
-        cursor = max(cursor, b)
-    if hi - cursor >= 1:
-        return (cursor, cursor + 1)
-    return None
+    if any(k < hi and lo < k + 1 for lo, hi in manual_spans):
+        return None
+    return (k, k + 1)
 
 
 def plan(src, dst, engine, trace=None, force=False):
@@ -385,7 +379,7 @@ def plan(src, dst, engine, trace=None, force=False):
 
     added, dropped = [], 0
     for s, e, x, y in regions:
-        span = clip.interval_to_source(s, e) or _one_ms(clip, manual_spans)
+        span = clip.interval_to_source(s, e) or _one_ms(clip, manual_spans, s, e)
         if span is None:
             dropped += 1
             continue
