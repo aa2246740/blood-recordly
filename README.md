@@ -1,6 +1,6 @@
 <img src="docs/icon.png" align="right" width="86" height="86" alt="双镜应用图标">
 
-# 双镜（recordly-metal）
+# 双镜（metal-rec）
 
 在 Apple 芯片 Mac 上录制操作演示，基于 **ScreenCaptureKit + Rust 连续跟镜 + Metal GPU 零拷贝合成 + 多核 x264 / VideoToolbox** 实现低占用 60 fps 录屏与高速 MP4 导出。同一份工程也保留 Blood 与 Rust CPU 兼容引擎用于基准对照。
 
