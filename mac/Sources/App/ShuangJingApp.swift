@@ -6,6 +6,7 @@ import SwiftUI
 struct ShuangJingApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    @ObservedObject private var l10n = L10n.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
@@ -22,41 +23,52 @@ struct ShuangJingApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("悬浮录制条") { model.toggleFloatingLaunchBar() }
+                Button(L.t("悬浮录制条", "Floating Bar")) { model.toggleFloatingLaunchBar() }
                     .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("新建录制") { model.leaveEditor() }
+                Button(L.t("新建录制", "New Recording")) { model.leaveEditor() }
                     .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("n", modifiers: [.command])
-                Button("打开视频…") { model.chooseVideo() }
+                Button(L.t("导入视频…", "Import Video…")) { model.chooseVideo() }
                     .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("打开工程…") { model.chooseProject() }
+                Button(L.t("打开项目…", "Open Project…")) { model.chooseProject() }
                     .disabled(model.showExport || model.recorder.isActive)
                     .keyboardShortcut("o", modifiers: [.command])
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("撤销", action: model.undo)
+                Button(L.t("撤销", "Undo"), action: model.undo)
                     .keyboardShortcut("z").disabled(model.undoStack.isEmpty || model.showExport)
-                Button("重做", action: model.redo)
+                Button(L.t("重做", "Redo"), action: model.redo)
                     .keyboardShortcut("z", modifiers: [.shift, .command]).disabled(model.redoStack.isEmpty || model.showExport)
             }
             CommandGroup(replacing: .saveItem) {
-                Button("保存工程") { model.save() }
+                Button(L.t("保存项目", "Save Project")) { model.save() }
                     .keyboardShortcut("s", modifiers: [.command])
                     .disabled(model.project == nil || model.showExport)
-                Button("工程另存为…") { model.saveAs() }
+                Button(L.t("另存为…", "Save As…")) { model.saveAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(model.project == nil || model.showExport)
             }
             CommandGroup(after: .importExport) {
-                Button("导出…") { model.beginExport() }
+                Button(L.t("导出视频…", "Export Video…")) { model.beginExport() }
                     .keyboardShortcut("e", modifiers: [.command])
                     .disabled(model.project == nil || model.showExport)
                 Divider()
-                Button("停止录制") { model.recorder.stop() }
+                Button(L.t("停止录制", "Stop Recording")) { model.recorder.stop() }
                     .keyboardShortcut(".", modifiers: [.command, .shift])
                     .disabled(!model.recorder.isRecording)
+                Divider()
+                Menu(L.t("语言 / Language", "Language / 语言")) {
+                    ForEach(AppLanguage.allCases) { option in
+                        Button {
+                            l10n.language = option
+                        } label: {
+                            if l10n.language == option { Label(option.menuTitle, systemImage: "checkmark") }
+                            else { Text(option.menuTitle) }
+                        }
+                    }
+                }
             }
         }
 
@@ -91,38 +103,40 @@ private struct RecordingMenuLabel: View {
 private struct RecordingMenu: View {
     @ObservedObject var model: AppModel
     @ObservedObject var recorder: ScreenRecorder
+    @ObservedObject private var l10n = L10n.shared
 
     var body: some View {
         switch recorder.phase {
         case .recording:
-            Button("停止录制并打开编辑器") { recorder.stop() }
-            Button("显示录制悬浮条") { model.showRecordingControls() }
+            Button(L.t("停止并编辑", "Stop & Edit")) { recorder.stop() }
+            Button(L.t("显示录制条", "Show Recording Bar")) { model.showRecordingControls() }
             Divider()
-            Button("取消录制（保留原视频）") {
+            Button(L.t("取消录制（保留原片）", "Cancel (Keep Video)")) {
                 model.hud.cancelled = true
                 recorder.stop()
             }
         case .countdown, .preparing:
-            Button("取消录制") { recorder.cancelPending() }
+            Button(L.t("取消录制", "Cancel Recording")) { recorder.cancelPending() }
         case .finishing:
-            Text("正在保存录制…")
+            Text(L.t("正在保存…", "Saving…"))
         default:
-            Button(model.floatingBarVisible ? "隐藏桌面悬浮录制条" : "显示桌面悬浮录制条") {
+            Button(model.floatingBarVisible ? L.t("隐藏悬浮条", "Hide Floating Bar") : L.t("显示悬浮条", "Show Floating Bar")) {
                 model.toggleFloatingLaunchBar()
             }
-            Button("立即录制（\(model.captureSourceName)）") {
+            Button(L.t("立即录制（\(model.captureSourceName)）", "Record (\(model.captureSourceName))")) {
                 model.startCurrentCapture(fromFloatingBar: true)
             }
-            Button("框选区域录制…") {
+            Button(L.t("框选区域录制…", "Record Area…")) {
                 model.pickRegion(returnToFloatingBar: true)
             }
             Divider()
-            Button("打开选源与工作台") { model.openStudioWindow() }
-            Button("打开内置示例工程") { model.openDemo() }
-            Button("导入视频…") { model.chooseVideo() }
+            Button(L.t("打开主窗口", "Open Main Window")) { model.openStudioWindow() }
+            Button(L.t("试用示例", "Try Demo")) { model.openDemo() }
+            Button(L.t("导入视频…", "Import Video…")) { model.chooseVideo() }
+            Button(L.t("打开项目…", "Open Project…")) { model.chooseProject() }
             let recents = AppFiles.recents
             if !recents.isEmpty {
-                Menu("最近工程") {
+                Menu(L.t("最近打开", "Open Recent")) {
                     ForEach(recents, id: \.path) { url in
                         Button(url.deletingPathExtension().lastPathComponent) {
                             model.openProject(url)
@@ -131,7 +145,18 @@ private struct RecordingMenu: View {
                 }
             }
             Divider()
-            Button("退出 metal-rec") { NSApp.terminate(nil) }
+            Menu(L.t("语言 / Language", "Language / 语言")) {
+                ForEach(AppLanguage.allCases) { option in
+                    Button {
+                        l10n.language = option
+                    } label: {
+                        if l10n.language == option { Label(option.menuTitle, systemImage: "checkmark") }
+                        else { Text(option.menuTitle) }
+                    }
+                }
+            }
+            Divider()
+            Button(L.t("退出 metal-rec", "Quit metal-rec")) { NSApp.terminate(nil) }
         }
     }
 }
@@ -148,7 +173,7 @@ struct RootView: View {
                     if !model.recorder.isActive {
                         CaptureStudioView(model: model, catalog: model.catalog)
                     } else {
-                        Button("显示录制控制栏") { model.showRecordingControls() }.buttonStyle(StudioButton())
+                        Button(L.t("显示录制条", "Show Recording Bar")) { model.showRecordingControls() }.buttonStyle(StudioButton())
                     }
                 case .editor: EditorView(model: model)
                 }
@@ -164,7 +189,7 @@ struct RootView: View {
         .foregroundStyle(Theme.text)
         .preferredColorScheme(.dark)
         .alert("metal-rec", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
-            Button("好") { model.alert = nil }
+            Button(L.t("好", "OK")) { model.alert = nil }
         } message: {
             Text(model.alert ?? "")
         }
@@ -235,10 +260,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.revealWindow?()
             case .recording:
                 let prompt = NSAlert()
-                prompt.messageText = "退出前要先停下录制吗？"
-                prompt.informativeText = "停止后会先保存并打开工程。确认内容无误后，你可以再退出 metal-rec。"
-                prompt.addButton(withTitle: "停止并保存")
-                prompt.addButton(withTitle: "继续录制").keyEquivalent = "\u{1b}"
+                prompt.messageText = L.t("退出前要先停止录制吗？", "Stop recording before quitting?")
+                prompt.informativeText = L.t(
+                    "停止后会先保存视频并打开编辑器，确认无误后再退出即可。",
+                    "Your recording will be saved and opened in the editor before quitting."
+                )
+                prompt.addButton(withTitle: L.t("停止并保存", "Stop & Save"))
+                prompt.addButton(withTitle: L.t("继续录制", "Keep Recording")).keyEquivalent = "\u{1b}"
                 if prompt.runModal() == .alertFirstButtonReturn { model.recorder.stop() }
             case .finishing:
                 model.revealWindow?()

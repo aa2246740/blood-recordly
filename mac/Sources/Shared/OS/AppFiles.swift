@@ -73,7 +73,7 @@ enum TimeFormat {
     static func short(_ s: Double) -> String {
         guard s.isFinite, s <= StudioProject.maxSeconds else { return "--" }
         let t = max(0, s)
-        if t < 60 { return String(format: "%.1f 秒", t) }
-        return String(format: "%d 分 %02d 秒", Int(t) / 60, Int(t) % 60)
+        if t < 60 { return L.fmt("%.1f 秒", "%.1f s", t) }
+        return L.fmt("%d 分 %02d 秒", "%dm %02ds", Int(t) / 60, Int(t) % 60)
     }
 }

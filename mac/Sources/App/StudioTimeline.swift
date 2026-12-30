@@ -13,11 +13,11 @@ struct StudioTimeline: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     Color.clear.frame(width: 1, height: 25)
-                    lane("视频", "film", Theme.ice, 46)
-                    lane("放大", "plus.magnifyingglass", Theme.violet, 32)
-                    lane("字幕", "captions.bubble", Theme.mint, 32)
+                    lane(L.t("视频", "Video"), "film", Theme.ice, 46)
+                    lane(L.t("放大", "Zoom"), "plus.magnifyingglass", Theme.violet, 32)
+                    lane(L.t("字幕", "Captions"), "captions.bubble", Theme.mint, 32)
                 }
-                .frame(width: 78)
+                .frame(width: 86)
                 GeometryReader { proxy in
                     let width = max(1, (proxy.size.width - 26) * zoom)
                     let scale = width / max(0.01, model.sourceDuration)
@@ -50,28 +50,28 @@ struct StudioTimeline: View {
 
     private var tools: some View {
         HStack(spacing: 6) {
-            SymbolButton(icon: "arrow.uturn.backward", title: "撤销  ⌘Z", action: model.undo)
+            SymbolButton(icon: "arrow.uturn.backward", title: L.t("撤销  ⌘Z", "Undo  ⌘Z"), action: model.undo)
                 .disabled(model.undoStack.isEmpty)
-            SymbolButton(icon: "arrow.uturn.forward", title: "重做  ⇧⌘Z", action: model.redo)
+            SymbolButton(icon: "arrow.uturn.forward", title: L.t("重做  ⇧⌘Z", "Redo  ⇧⌘Z"), action: model.redo)
                 .disabled(model.redoStack.isEmpty)
             Theme.separator.frame(height: 17).padding(.horizontal, 5)
             Button { model.addBlock(caption: false) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus").foregroundStyle(Theme.violet)
-                    Text("添加放大")
+                    Text(L.t("加放大", "Zoom"))
                     Text("Z").font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.muted)
                 }
             }
             Button { model.addBlock(caption: true) } label: {
-                Label("添加字幕", systemImage: "plus")
+                Label(L.t("加字幕", "Caption"), systemImage: "plus")
             }
             if model.selection != nil {
-                SymbolButton(icon: "trash", title: "删除所选片段", action: model.removeSelection)
+                SymbolButton(icon: "trash", title: L.t("删除所选片段", "Delete Selected"), action: model.removeSelection)
             }
             Spacer(minLength: 6)
-            SymbolButton(icon: "minus.magnifyingglass", title: "缩小时间线") { zoom = max(1, zoom / 1.5) }
+            SymbolButton(icon: "minus.magnifyingglass", title: L.t("缩小时间线", "Zoom Out")) { zoom = max(1, zoom / 1.5) }
             StudioSlider(value: $zoom, range: 1...8, color: Theme.muted).frame(width: 86)
-            SymbolButton(icon: "plus.magnifyingglass", title: "放大时间线") { zoom = min(8, zoom * 1.5) }
+            SymbolButton(icon: "plus.magnifyingglass", title: L.t("放大时间线", "Zoom In")) { zoom = min(8, zoom * 1.5) }
         }
         .buttonStyle(StudioButton(height: 27, radius: 6))
         .padding(.horizontal, 12).frame(height: 44)
@@ -129,7 +129,7 @@ struct StudioTimeline: View {
                     model.playback.seek(end - 1 / model.sourceFPS)
                 }
             }.onEnded { _ in model.endEdit() })
-            .help(left ? "拖动裁切开头" : "拖动裁切结尾")
+            .help(left ? L.t("拖动裁切开头", "Drag to trim start") : L.t("拖动裁切结尾", "Drag to trim end"))
     }
 
     private func laneBlocks(captions: Bool, scale: Double) -> some View {
@@ -147,7 +147,9 @@ struct StudioTimeline: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.violet.opacity(0.3)))
                         .overlay {
                             if width > 68 {
-                                Label(width > 125 ? String(format: "自动  %.2f×", Double(project.zoom) / 100) : "自动",
+                                Label(width > 125
+                                      ? L.fmt("自动  %.2f×", "Auto  %.2f×", Double(project.zoom) / 100)
+                                      : L.t("自动", "Auto"),
                                       systemImage: "wand.and.stars")
                                     .foregroundStyle(Theme.violet).font(.system(size: 11, weight: .medium))
                             }
@@ -157,7 +159,7 @@ struct StudioTimeline: View {
                         .offset(x: span.lowerBound * scale)
                 }
                 ForEach(project.manual) { item in
-                    block(item.id, item.start, item.end, text: "手动放大", scale: scale, caption: false)
+                    block(item.id, item.start, item.end, text: L.t("手动放大", "Manual Zoom"), scale: scale, caption: false)
                 }
             }
         }
@@ -294,7 +296,7 @@ private struct TimelineBlock: View {
                 }
                 .onEnded { _ in original = nil; model.endEdit() })
         }
-        .help("拖动片段移动，拖动两端调整时长")
+        .help(L.t("拖动移动位置，拖动两端改时长", "Drag to move, drag edges to resize"))
     }
 
     private var handle: some View {

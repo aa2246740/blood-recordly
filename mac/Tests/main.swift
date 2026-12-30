@@ -325,6 +325,22 @@ func testColorsAndTime() {
     Check.eq("绝对路径解析", StudioProject.resolve("/abs/a.mp4", base: URL(fileURLWithPath: "/work")).path, "/abs/a.mp4")
 }
 
+func testLocalization() {
+    print("双语本地化")
+    let prev = L10n.shared.language
+    defer { L10n.shared.language = prev }
+    L10n.shared.language = .zhHans
+    Check.eq("中文模式", L.isEnglish, false)
+    Check.eq("中文短时长", TimeFormat.short(8), "8.0 秒")
+    Check.eq("中文编码预设", EncoderProfile.balanced.title, "均衡压缩")
+    Check.eq("中文运镜模式", CameraMode.recordly.title, "连续跟镜")
+    L10n.shared.language = .en
+    Check.eq("英文模式", L.isEnglish, true)
+    Check.eq("英文短时长", TimeFormat.short(8), "8.0 s")
+    Check.eq("英文编码预设", EncoderProfile.balanced.title, "Balanced")
+    Check.eq("英文运镜模式", CameraMode.recordly.title, "Smooth Follow")
+}
+
 do {
     testRecordingPhase()
     try testProjectRoundTrip()
@@ -335,6 +351,7 @@ do {
     try testCLIArguments()
     try await testExportCancellation()
     testColorsAndTime()
+    testLocalization()
 } catch {
     Check.failed += 1
     print("异常：\(error)")

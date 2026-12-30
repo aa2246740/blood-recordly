@@ -7,16 +7,16 @@ enum RenderEngine: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var displayName: String {
         switch self {
-        case .metal: return "极速硬件"
+        case .metal: return L.t("硬件 Metal", "Hardware Metal")
         case .blood: return "Blood"
         case .rust: return "Rust"
         }
     }
     var detail: String {
         switch self {
-        case .metal: return "Rust 运镜 + Metal 合成"
-        case .blood: return "Blood 语言原生引擎"
-        case .rust: return "Rust 原生引擎"
+        case .metal: return L.t("Rust 运镜 + Metal 合成", "Rust camera + Metal compositor")
+        case .blood: return L.t("Blood 原生引擎", "Blood native engine")
+        case .rust: return L.t("Rust 原生引擎", "Rust native engine")
         }
     }
 }
@@ -26,9 +26,9 @@ enum EncoderProfile: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .auto: return "极速多核"
-        case .balanced: return "均衡压缩"
-        case .vt: return "省电硬件"
+        case .auto: return L.t("极速多核", "Fast Multi-Core")
+        case .balanced: return L.t("均衡压缩", "Balanced")
+        case .vt: return L.t("省电硬件", "Power-Saving")
         }
     }
 }
@@ -36,7 +36,7 @@ enum EncoderProfile: String, CaseIterable {
 enum OutputFormat: String, CaseIterable, Identifiable {
     case mp4, gif
     var id: String { rawValue }
-    var displayName: String { self == .mp4 ? "MP4 视频" : "GIF 动图" }
+    var displayName: String { self == .mp4 ? L.t("MP4 视频", "MP4 Video") : L.t("GIF 动图", "GIF") }
 }
 
 struct StudioError: LocalizedError {
@@ -53,16 +53,18 @@ struct StudioCLI {
     private func command(for engine: RenderEngine) throws -> (executable: URL, script: URL?, root: URL) {
         if engine == .metal {
             guard let root = toolchain.studioRoot, let binary = toolchain.nativeExporter else {
-                throw StudioError(message: "未找到极速硬件导出器，请重新构建应用。")
+                throw StudioError(message: L.t("未找到硬件导出器，请重新构建应用。", "Hardware exporter not found. Please rebuild the app."))
             }
             return (binary, nil, root)
         }
-        guard let py = toolchain.python else { throw StudioError(message: "未找到 python3，请先安装（brew install python）。") }
+        guard let py = toolchain.python else {
+            throw StudioError(message: L.t("未找到 python3（可运行 brew install python）。", "python3 not found (try: brew install python)."))
+        }
         guard toolchain.ffmpeg != nil, toolchain.ffprobe != nil else {
-            throw StudioError(message: "未找到 ffmpeg / ffprobe，请先安装（brew install ffmpeg）。")
+            throw StudioError(message: L.t("未找到 ffmpeg / ffprobe（可运行 brew install ffmpeg）。", "ffmpeg / ffprobe not found (try: brew install ffmpeg)."))
         }
         guard let root = toolchain.studioRoot, let script = toolchain.studioScript else {
-            throw StudioError(message: "未找到渲染脚本 scripts/studio.py。")
+            throw StudioError(message: L.t("未找到渲染脚本 scripts/studio.py。", "Render script scripts/studio.py not found."))
         }
         return (py, script, root)
     }

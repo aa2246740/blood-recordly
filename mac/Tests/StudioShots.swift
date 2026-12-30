@@ -6,7 +6,10 @@ import SwiftUI
 @main
 @MainActor
 enum StudioShots {
-    static let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/ui-shots")
+    static let folder: URL = {
+        let dir = ProcessInfo.processInfo.environment["STUDIO_SHOTS_DIR"] ?? ".build/ui-shots"
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(dir)
+    }()
     static let demo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("examples/demo")
     static let bounds = CGRect(x: 64, y: 50, width: 1280, height: 800)
 
@@ -146,15 +149,15 @@ enum StudioShots {
         try await drag(200, to: 530, y: 645)
         print("拖动时间尺", model.playback.position)
         guard (3.5...4.4).contains(model.playback.position) else { throw StudioError(message: "时间尺未响应拖动") }
-        try await drag(93, to: 195, y: 683)
+        try await drag(101, to: 203, y: 683)
         print("左侧裁切", model.project!.start)
         guard model.project!.start > 0.6 else { throw StudioError(message: "裁切手柄未响应拖动") }
         model.undo()
-        try await drag(749, to: 704, y: 730)
+        try await drag(755, to: 710, y: 730)
         print("移动手动放大", model.focus?.start ?? -1)
         guard let focus = model.focus, focus.start < 5.6 else { throw StudioError(message: "放大片段移动失败") }
         model.undo()
-        try await drag(123, to: 168, y: 768)
+        try await drag(131, to: 176, y: 768)
         print("字幕左侧裁切", model.caption?.start ?? -1)
         guard let caption = model.caption, caption.start > 0.5 else { throw StudioError(message: "字幕片段改时长失败") }
         model.undo()
@@ -376,7 +379,10 @@ enum StudioShots {
         recorder.catalog.windows = []
         recorder.catalog.displays = []
         recorder.catalog.needsPermission = true
-        recorder.catalog.errorMessage = "需要「屏幕录制」权限，开启后才能实时预览并录制屏幕或窗口。"
+        recorder.catalog.errorMessage = L.t(
+            "开启「屏幕录制」权限后，即可实时预览画面并开始 60 fps 录屏。",
+            "Allow Screen Recording access to preview displays and record at 60 fps."
+        )
         recorder.startCurrentCapture(fromFloatingBar: true)
         try await Task.sleep(for: .milliseconds(450))
         guard recorder.sourcePickerVisible,

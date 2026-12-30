@@ -107,7 +107,10 @@ private final class RegionSelectionView: NSView {
             path.stroke()
             drawLabel("\(Int(r.width)) × \(Int(r.height))", at: CGPoint(x: r.minX, y: max(4, r.minY - 30)))
         }
-        let hint = "拖拽框选录制区域 · 松开即确认 · Esc 取消 · 回车使用整个屏幕"
+        let hint = L.t(
+            "拖拽框选录制区域 · 松开确认 · Esc 取消 · 回车录全屏",
+            "Drag to select area · Release to confirm · Esc to cancel · Return for full screen"
+        )
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .medium), .foregroundColor: NSColor.white]
         let size = (hint as NSString).size(withAttributes: attrs)
         let box = CGRect(x: bounds.midX - size.width / 2 - 16, y: 60, width: size.width + 32, height: size.height + 16)
