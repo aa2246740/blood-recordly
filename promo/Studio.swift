@@ -106,7 +106,7 @@ extension Film {
             let tags = [tr("自由拖动","Drag Anywhere"),tr("全屏 / 窗口 / 框选","Screen / Window / Area"),
                         tr("不挡下方点击","Zero Air-Wall")]
             for i in 0..<3 {
-                let anchor = r.minX + [0.047,0.355,0.89][i]*w
+                let anchor = r.minX + [0.036,0.165,0.89][i]*w
                 let cx = [396.0,960,1524][i]
                 let start = r.maxY+20
                 p.circle(anchor,start,5,hot)

@@ -22,7 +22,7 @@ final class Film {
         self.frames = frames
         self.language = language
         p = plates
-        assets = try Inputs(media)
+        assets = try Inputs(media, language: language)
         let clicks = assets.motion.indices.filter { assets.motion[$0].click_age_ms == 0 }
         guard assets.motion.count >= Cut.demoFrames, clicks == Cut.clicks
         else { throw StudioError("跟镜数据与样片时长或点击帧不符") }
