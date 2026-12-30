@@ -16,8 +16,14 @@ archive="$(dirname "$common")/.build"
 export PATH="$archive/local-bin:$PATH"
 media="${PROMO_MEDIA:-$archive/opt10x}"
 export PROMO_UI="${PROMO_UI:-$archive/ui-shots}"
-for input in 05_floating_launch_bar.png 01_capture_hud.png 02_editor_overview.png 03_editor_zoom_tab.png 04_export_sheet.png; do
-    test -r "$PROMO_UI/$input" || { echo "缺少 $PROMO_UI/${input}，请设置 PROMO_UI。" >&2; exit 1; }
+export PROMO_UI_ZH="${PROMO_UI_ZH:-$PROMO_UI}"
+export PROMO_UI_EN="${PROMO_UI_EN:-$archive/ui-shots-en}"
+for lang in "${languages[@]}"; do
+    dir="$PROMO_UI_ZH"
+    if [[ "$lang" == en && -d "$PROMO_UI_EN" ]]; then dir="$PROMO_UI_EN"; fi
+    for input in 05_floating_launch_bar.png 01_capture_hud.png 02_editor_overview.png 03_editor_zoom_tab.png 04_export_sheet.png; do
+        test -r "$dir/$input" || { echo "缺少 $dir/${input}，请设置 PROMO_UI_ZH / PROMO_UI_EN。" >&2; exit 1; }
+    done
 done
 for input in recordly_vs_metal_short.mp4 live_sample.mp4 camera_short.json record_results.json frames/code_2x.png; do
     test -r "$media/$input" || { echo "缺少 $media/${input}，请设置 PROMO_MEDIA。" >&2; exit 1; }

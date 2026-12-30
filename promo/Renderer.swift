@@ -147,10 +147,24 @@ struct Inputs {
     let codeCrop: CGImage
     let gaps: [Set<Int>]
     let motion: [Key]
-    init(_ folder: URL) throws {
+    init(_ folder: URL, language: Language) throws {
         root = folder
-        let ui = ProcessInfo.processInfo.environment["PROMO_UI"].map { URL(fileURLWithPath: $0) }
-            ?? folder.deletingLastPathComponent().appendingPathComponent("ui-shots")
+        let env = ProcessInfo.processInfo.environment
+        let buildRoot = folder.deletingLastPathComponent()
+        let ui: URL
+        if language == .en {
+            let preferred = env["PROMO_UI_EN"].map { URL(fileURLWithPath: $0) }
+                ?? buildRoot.appendingPathComponent("ui-shots-en")
+            if FileManager.default.fileExists(atPath: preferred.appendingPathComponent("05_floating_launch_bar.png").path) {
+                ui = preferred
+            } else {
+                ui = env["PROMO_UI"].map { URL(fileURLWithPath: $0) }
+                    ?? buildRoot.appendingPathComponent("ui-shots")
+            }
+        } else {
+            ui = (env["PROMO_UI_ZH"] ?? env["PROMO_UI"]).map { URL(fileURLWithPath: $0) }
+                ?? buildRoot.appendingPathComponent("ui-shots")
+        }
         func shot(_ name: String, _ w: Int = 2560, _ h: Int = 1600) throws -> CGImage {
             let url = ui.appendingPathComponent(name + ".png")
             let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
@@ -160,7 +174,16 @@ struct Inputs {
             else { throw StudioError("需要 \(w)×\(h) 的原生截图 \(url.path)") }
             return image
         }
-        bar = try shot("05_floating_launch_bar", 1164, 104)
+        func barShot(_ name: String) throws -> CGImage {
+            let url = ui.appendingPathComponent(name + ".png")
+            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(src, 0, options),
+                  image.height == 104, (900...1600).contains(image.width)
+            else { throw StudioError("需要高度 104 的浮条截图 \(url.path)") }
+            return image
+        }
+        bar = try barShot("05_floating_launch_bar")
         picker = try shot("01_capture_hud")
         editor = try shot("02_editor_overview")
         inspector = try shot("03_editor_zoom_tab")
