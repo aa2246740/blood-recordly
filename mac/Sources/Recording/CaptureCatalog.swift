@@ -36,15 +36,20 @@ final class CaptureCatalog: ObservableObject {
     @Published var microphones: [MicOption] = []
     @Published var loading = false
     @Published var errorMessage: String?
+    @Published var needsPermission = false
     @Published var loadedOnce = false
     private(set) var excluded: [SCRunningApplication] = []
+    private static var iconCache: [pid_t: NSImage] = [:]
 
     func reload() async {
         loading = true
         defer { loading = false; loadedOnce = true }
         microphones = await Task.detached { Self.discoverMicrophones() }.value
         guard CGPreflightScreenCaptureAccess() else {
-            errorMessage = "允许录屏后，就能在这里预览并选择屏幕和窗口。"
+            displays = []
+            windows = []
+            needsPermission = true
+            errorMessage = "需要「屏幕录制」权限，开启后才能实时预览并录制屏幕或窗口。"
             return
         }
         do {
@@ -66,11 +71,20 @@ final class CaptureCatalog: ObservableObject {
                 return WindowOption(id: w.windowID, appName: appName, title: w.title ?? "", frame: w.frame,
                                     pid: app.processID, window: w)
             }.sorted { ($0.appName, $0.title) < ($1.appName, $1.title) }
+            needsPermission = false
             errorMessage = nil
         } catch {
             displays = []
             windows = []
-            errorMessage = "请在系统设置中允许 metal-rec 录屏，然后重新打开应用。"
+            needsPermission = true
+            errorMessage = "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 metal-rec，然后点击刷新。"
+        }
+    }
+
+    static func requestScreenCapturePermission() {
+        let granted = CGRequestScreenCaptureAccess()
+        if !granted, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -80,7 +94,12 @@ final class CaptureCatalog: ObservableObject {
     }
 
     static func icon(for pid: pid_t) -> NSImage? {
-        pid == getpid() ? NSApp.applicationIconImage : NSRunningApplication(processIdentifier: pid)?.icon
+        if pid == getpid() { return NSApp.applicationIconImage }
+        if let cached = iconCache[pid] { return cached }
+        guard let icon = NSRunningApplication(processIdentifier: pid)?.icon else { return nil }
+        if iconCache.count > 128 { iconCache.removeAll() }
+        iconCache[pid] = icon
+        return icon
     }
 }
 

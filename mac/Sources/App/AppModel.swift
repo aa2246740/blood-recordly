@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     @Published var screen: AppScreen = .record
     @Published var capture = CaptureConfig()
     @Published var floatingBarVisible = false
+    @Published var sourcePickerVisible = false
     @Published private(set) var project: StudioProject?
     @Published var projectURL: URL?
     @Published var dirty = false
@@ -113,6 +114,9 @@ final class AppModel: ObservableObject {
             self.objectWillChange.send()
             if self.floatingBarVisible && !self.recorder.isActive {
                 self.hud.refreshLaunchBarSize()
+                if self.sourcePickerVisible {
+                    self.hud.refreshSourcePickerLayout()
+                }
             }
         }
     }
@@ -481,8 +485,37 @@ final class AppModel: ObservableObject {
     }
 
     func hideFloatingLaunchBar() {
+        sourcePickerVisible = false
         floatingBarVisible = false
         hud.hideLaunchBar()
+    }
+
+    func showSourcePicker(mode: SourceMode? = nil) {
+        guard !recorder.isActive else { return }
+        if let mode { capture.mode = mode }
+        if !floatingBarVisible { showFloatingLaunchBar() }
+        sourcePickerVisible = true
+        hud.showSourcePicker(model: self) { [weak self] in
+            self?.sourcePickerVisible = false
+        }
+        #if !STUDIO_SHOTS
+        if !catalog.loading {
+            Task { await catalog.reload() }
+        }
+        #endif
+    }
+
+    func closeSourcePicker() {
+        sourcePickerVisible = false
+        hud.closeSourcePicker()
+    }
+
+    func toggleSourcePicker() {
+        if sourcePickerVisible {
+            closeSourcePicker()
+        } else {
+            showSourcePicker()
+        }
     }
 
     func toggleFloatingLaunchBar() {
@@ -505,9 +538,14 @@ final class AppModel: ObservableObject {
     func pickRegion(returnToFloatingBar: Bool) {
         Task { [weak self] in
             guard let self else { return }
+            closeSourcePicker()
             if !catalog.loadedOnce && !catalog.loading { await catalog.reload() }
             guard let display = selectedDisplay else {
-                alert = catalog.errorMessage ?? "未检测到可用显示器，请先允许屏幕录制权限。"
+                if returnToFloatingBar {
+                    showSourcePicker(mode: .region)
+                } else {
+                    alert = catalog.errorMessage ?? "未检测到可用显示器，请先允许屏幕录制权限。"
+                }
                 return
             }
             let main = returnToFloatingBar ? nil : NSApp.keyWindow
@@ -530,16 +568,24 @@ final class AppModel: ObservableObject {
 
     func startCurrentCapture(fromFloatingBar: Bool) {
         Task {
-            if !catalog.loadedOnce && !catalog.loading { await catalog.reload() }
+            #if !STUDIO_SHOTS
+            if (!catalog.loadedOnce || catalog.needsPermission) && !catalog.loading { await catalog.reload() }
+            #endif
             if capture.mode == .region && capture.region == nil {
                 pickRegion(returnToFloatingBar: fromFloatingBar)
                 return
             }
             guard let target = captureTarget else {
-                alert = catalog.errorMessage ?? "请先选择要录制的屏幕、窗口或区域。"
-                if !fromFloatingBar { revealWindow?() }
+                if fromFloatingBar {
+                    // 主窗口此时是隐藏的，不要把 alert 埋在主窗口里静默失败；直接弹出带权限/选源预览的悬浮面板。
+                    showSourcePicker()
+                } else {
+                    alert = catalog.errorMessage ?? "请先选择要录制的屏幕、窗口或区域。"
+                    revealWindow?()
+                }
                 return
             }
+            closeSourcePicker()
             let request = RecordingRequest(
                 target: target,
                 systemAudio: capture.systemAudio,
@@ -553,6 +599,7 @@ final class AppModel: ObservableObject {
     }
 
     func record(_ request: RecordingRequest, countdown: Int, fromFloatingBar: Bool = false) {
+        sourcePickerVisible = false
         floatingBarVisible = false
         hud.start(fromFloatingBar: fromFloatingBar)
         recorder.start(request, countdown: countdown) { [weak self] result in

@@ -1,20 +1,200 @@
 import AppKit
+import ScreenCaptureKit
 import SwiftUI
 
-/// 允许浮条在不抢占前景演示窗口的前提下点击按钮、弹出原生菜单与拖动定位。
+/// 允许浮条与选源面板在不抢占前景演示窗口的前提下点击按钮、弹出原生菜单与拖动定位。
 private final class FloatingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
-/// 录制前与录制中共用一套紧贴胶囊尺寸的桌面悬浮窗，彻底无底部透明空气墙。
+/// 让非激活状态下的悬浮条在第一次鼠标按下时就立即响应拖拽或点击，无需先点一次激活窗口。
+private final class DraggableHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// 原生 AppKit 拖拽热区：在 `.nonactivatingPanel` + `NSHostingView` 下稳定接管窗口拖动，
+/// 支持胶囊圆角外点击穿透（零空气墙）以及多显示器自由拖动。
+private final class HUDDragNSView: NSView {
+    var capsuleClip = false
+    var showHandCursor = false
+    var onMoved: (() -> Void)?
+    var onDragEnd: (() -> Void)?
+
+    private var dragStartOrigin: CGPoint?
+    private var dragStartScreen: CGPoint?
+    private var dragging = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if capsuleClip {
+            let radius = bounds.height / 2
+            let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+            guard path.contains(local) else { return nil }
+        }
+        return self
+    }
+
+    override func resetCursorRects() {
+        guard showHandCursor else { return }
+        addCursorRect(bounds, cursor: dragging ? .closedHand : .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        dragStartOrigin = window.frame.origin
+        dragStartScreen = window.convertPoint(toScreen: event.locationInWindow)
+        dragging = true
+        if showHandCursor {
+            window.invalidateCursorRects(for: self)
+            NSCursor.closedHand.set()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let startOrigin = dragStartOrigin, let startScreen = dragStartScreen else { return }
+        let currentScreen = window.convertPoint(toScreen: event.locationInWindow)
+        let dx = currentScreen.x - startScreen.x
+        let dy = currentScreen.y - startScreen.y
+        var next = CGPoint(x: startOrigin.x + dx, y: startOrigin.y + dy)
+        let size = window.frame.size
+        let screens = NSScreen.screens
+        let targetScreen = screens.first { $0.frame.contains(currentScreen) } ?? window.screen ?? NSScreen.main
+        if let visible = targetScreen?.visibleFrame {
+            let union = screens.map(\.visibleFrame).reduce(visible) { $0.union($1) }
+            let minX = (screens.count > 1 ? union.minX : visible.minX) + 8
+            let maxX = (screens.count > 1 ? union.maxX : visible.maxX) - size.width - 8
+            let minY = visible.minY + 8
+            let maxY = visible.maxY - size.height - 8
+            if maxX >= minX { next.x = min(max(minX, next.x), maxX) }
+            if maxY >= minY { next.y = min(max(minY, next.y), maxY) }
+        }
+        window.setFrameOrigin(next)
+        onMoved?()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasDragging = dragging
+        dragStartOrigin = nil
+        dragStartScreen = nil
+        dragging = false
+        if showHandCursor {
+            window?.invalidateCursorRects(for: self)
+            NSCursor.openHand.set()
+        }
+        if wasDragging {
+            onDragEnd?()
+        }
+    }
+}
+
+private struct HUDDragArea: NSViewRepresentable {
+    var capsuleClip = false
+    var showHandCursor = false
+    var tip: String? = nil
+    var onMoved: () -> Void
+    var onDragEnd: () -> Void
+
+    func makeNSView(context: Context) -> HUDDragNSView {
+        let view = HUDDragNSView()
+        view.capsuleClip = capsuleClip
+        view.showHandCursor = showHandCursor
+        view.toolTip = tip
+        view.onMoved = onMoved
+        view.onDragEnd = onDragEnd
+        return view
+    }
+
+    func updateNSView(_ view: HUDDragNSView, context: Context) {
+        view.capsuleClip = capsuleClip
+        view.showHandCursor = showHandCursor
+        view.toolTip = tip
+        view.onMoved = onMoved
+        view.onDragEnd = onDragEnd
+    }
+}
+
+/// 选中屏幕或窗口时在对应区域边缘轻闪一下柔和选区边框，点击完全穿透不拦截鼠标。
+@MainActor
+private enum SourceHighlightOverlay {
+    private static var currentWindow: NSWindow?
+    private static var dismissTask: Task<Void, Never>?
+
+    static func flash(quartzRect: CGRect, isScreen: Bool) {
+        dismissTask?.cancel()
+        currentWindow?.orderOut(nil)
+        currentWindow = nil
+        guard quartzRect.width > 16, quartzRect.height > 16 else { return }
+
+        let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+        let cocoaRect = CGRect(
+            x: quartzRect.minX,
+            y: primaryHeight - quartzRect.maxY,
+            width: quartzRect.width,
+            height: quartzRect.height
+        )
+        let window = NSWindow(contentRect: cocoaRect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.level = .screenSaver
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+
+        let view = NSView(frame: CGRect(origin: .zero, size: cocoaRect.size))
+        view.wantsLayer = true
+        let border = CALayer()
+        border.frame = view.bounds.insetBy(dx: isScreen ? 3 : 1, dy: isScreen ? 3 : 1)
+        border.cornerRadius = isScreen ? 8 : 12
+        border.borderWidth = 3.5
+        border.borderColor = NSColor(calibratedRed: 1.0, green: 0.353, blue: 0.149, alpha: 0.95).cgColor
+        border.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.45, blue: 0.23, alpha: 0.06).cgColor
+        view.layer?.addSublayer(border)
+        window.contentView = view
+        window.orderFrontRegardless()
+        currentWindow = window
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            window.animator().alphaValue = 1
+        }
+        dismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(560))
+            guard !Task.isCancelled else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.26
+                window.animator().alphaValue = 0
+            }, completionHandler: {
+                Task { @MainActor in
+                    if currentWindow === window {
+                        window.orderOut(nil)
+                        currentWindow = nil
+                    }
+                }
+            })
+        }
+    }
+}
+
+/// 录制前与录制中共用一套紧贴胶囊尺寸的桌面悬浮窗，彻底无底部透明空气墙；
+/// 选源预览弹窗按需弹出并在关闭后立即销毁。
 @MainActor
 final class RecordingHUD {
     private(set) var panel: NSPanel?
+    private(set) var sourcePickerPanel: NSPanel?
     private weak var main: NSWindow?
     private var screen: NSScreen?
     private var savedCenterX: CGFloat?
     private var savedBottomY: CGFloat?
+    private var pickerOnClose: (() -> Void)?
+    private var pickerLocalMonitor: Any?
+    private var pickerGlobalMonitor: Any?
     var cancelled = false
     private(set) var startedFromFloatingBar = false
 
@@ -30,7 +210,18 @@ final class RecordingHUD {
         let hostScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = hostScreen?.visibleFrame else { return }
         screen = hostScreen
-        let content = NSHostingView(rootView: FloatingLaunchBar(model: model, catalog: model.catalog))
+        let content = DraggableHostingView(rootView: FloatingLaunchBar(
+            model: model,
+            catalog: model.catalog,
+            onDragMoved: { [weak self] in
+                self?.rememberPosition()
+                self?.repositionSourcePicker()
+            },
+            onDragEnd: { [weak self] in
+                self?.rememberPosition()
+                self?.repositionSourcePicker()
+            }
+        ))
         content.layoutSubtreeIfNeeded()
         let size = content.fittingSize
         let origin = clampedOrigin(size: size, in: visible, centeredVertically: false)
@@ -53,17 +244,65 @@ final class RecordingHUD {
         let clampedX = min(max(visible.minX + 12, midX - target.width / 2), visible.maxX - target.width - 12)
         let clampedY = min(max(visible.minY + 12, minY), visible.maxY - target.height - 12)
         panel.setFrame(CGRect(origin: CGPoint(x: clampedX, y: clampedY), size: target), display: true)
+        repositionSourcePicker()
     }
 
     func hideLaunchBar() {
+        closeSourcePicker()
         guard panel?.identifier?.rawValue == "launch" else { return }
         rememberPosition()
         closePanel()
     }
 
+    func showSourcePicker(model: AppModel, onClose: @escaping () -> Void) {
+        guard !model.recorder.isActive else { return }
+        pickerOnClose = onClose
+        if let picker = sourcePickerPanel {
+            repositionSourcePicker()
+            picker.orderFrontRegardless()
+            return
+        }
+        let view = FloatingSourcePickerView(model: model, catalog: model.catalog) { [weak self] in
+            self?.closeSourcePicker()
+        }
+        let content = DraggableHostingView(rootView: view)
+        content.layoutSubtreeIfNeeded()
+        let size = sourcePickerTargetSize(model: model, fallback: content.fittingSize)
+        let origin = sourcePickerOrigin(for: size)
+        let picker = makePanel(identifier: "source-picker", origin: origin, size: size, content: content)
+        picker.orderFrontRegardless()
+        sourcePickerPanel = picker
+        installPickerMonitors()
+    }
+
+    func refreshSourcePickerLayout() {
+        guard let picker = sourcePickerPanel, let content = picker.contentView else { return }
+        content.layoutSubtreeIfNeeded()
+        let target = content.fittingSize
+        guard target.width > 100, target.height > 100 else { return }
+        let origin = sourcePickerOrigin(for: target)
+        picker.setFrame(CGRect(origin: origin, size: target), display: true)
+    }
+
+    func repositionSourcePicker() {
+        guard let picker = sourcePickerPanel else { return }
+        let origin = sourcePickerOrigin(for: picker.frame.size)
+        picker.setFrameOrigin(origin)
+    }
+
+    func closeSourcePicker() {
+        removePickerMonitors()
+        sourcePickerPanel?.orderOut(nil)
+        sourcePickerPanel = nil
+        let cb = pickerOnClose
+        pickerOnClose = nil
+        cb?()
+    }
+
     func start(fromFloatingBar: Bool = false) {
         cancelled = false
         startedFromFloatingBar = fromFloatingBar
+        closeSourcePicker()
         rememberPosition()
         if !fromFloatingBar {
             main = NSApp.mainWindow
@@ -82,6 +321,7 @@ final class RecordingHUD {
 
     func update(_ phase: RecordingPhase, recorder: ScreenRecorder, model: AppModel? = nil) {
         if case .countdown = phase, panel?.identifier?.rawValue == "countdown" { return }
+        closeSourcePicker()
         rememberPosition()
         closePanel()
         if !phase.isActive {
@@ -95,7 +335,7 @@ final class RecordingHUD {
         screen = hostScreen
         let countdown: Bool
         if case .countdown = phase { countdown = true } else { countdown = false }
-        let content = NSHostingView(rootView: RecordingControls(
+        let content = DraggableHostingView(rootView: RecordingControls(
             recorder: recorder,
             cancel: { [weak self] in
                 self?.cancelled = true
@@ -103,6 +343,9 @@ final class RecordingHUD {
             },
             hideBar: { [weak self] in
                 self?.hideActiveBar()
+            },
+            onDragMoved: { [weak self] in
+                self?.rememberPosition()
             }
         ))
         content.layoutSubtreeIfNeeded()
@@ -122,13 +365,68 @@ final class RecordingHUD {
         window.becomesKeyOnlyIfNeeded = true
         window.level = .floating
         window.hidesOnDeactivate = false
-        window.isMovableByWindowBackground = true
+        window.isMovable = true
+        window.isMovableByWindowBackground = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.hasShadow = true
         window.isOpaque = false
         window.backgroundColor = .clear
         window.contentView = content
         return window
+    }
+
+    private func sourcePickerTargetSize(model: AppModel, fallback: CGSize) -> CGSize {
+        if fallback.width >= 300 && fallback.height >= 180 { return fallback }
+        if model.catalog.needsPermission || model.catalog.errorMessage != nil {
+            return CGSize(width: 440, height: 256)
+        }
+        return CGSize(width: 560, height: 390)
+    }
+
+    private func sourcePickerOrigin(for size: CGSize) -> CGPoint {
+        let hostScreen = panel?.screen ?? screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = hostScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        guard let anchor = panel?.frame else {
+            return CGPoint(x: visible.midX - size.width / 2, y: visible.minY + 84)
+        }
+        let gap: CGFloat = 10
+        let x = min(max(visible.minX + 12, anchor.midX - size.width / 2), visible.maxX - size.width - 12)
+        let aboveY = anchor.maxY + gap
+        let y: CGFloat
+        if aboveY + size.height <= visible.maxY - 8 {
+            y = aboveY
+        } else {
+            y = max(visible.minY + 12, anchor.minY - gap - size.height)
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    private func installPickerMonitors() {
+        removePickerMonitors()
+        pickerLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let picker = self.sourcePickerPanel else { return event }
+            if event.type == .keyDown && event.keyCode == 53 {
+                self.closeSourcePicker()
+                return nil
+            }
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                let targetWindow = event.window
+                if targetWindow !== picker && targetWindow !== self.panel {
+                    self.closeSourcePicker()
+                }
+            }
+            return event
+        }
+        pickerGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                self?.closeSourcePicker()
+            }
+        }
+    }
+
+    private func removePickerMonitors() {
+        if let m = pickerLocalMonitor { NSEvent.removeMonitor(m); pickerLocalMonitor = nil }
+        if let m = pickerGlobalMonitor { NSEvent.removeMonitor(m); pickerGlobalMonitor = nil }
     }
 
     private func rememberPosition() {
@@ -155,22 +453,43 @@ final class RecordingHUD {
     }
 }
 
-/// 录制前桌面悬浮条：不遮挡前景演示窗口，所有菜单均用原生 Menu 按需弹出，底部无透明空气墙。
+private struct HUDDragDivider: View {
+    var onMoved: () -> Void
+    var onDragEnd: () -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.separator.frame(height: 22).allowsHitTesting(false)
+            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动悬浮条",
+                        onMoved: onMoved, onDragEnd: onDragEnd)
+        }
+        .frame(width: 12, height: 34)
+    }
+}
+
+/// 录制前桌面悬浮条：左侧手柄与分隔区均可自由拖动；点击来源直接弹出带实时缩略图的悬浮预览面板，底部无透明空气墙。
 struct FloatingLaunchBar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var catalog: CaptureCatalog
+    var onDragMoved: () -> Void = {}
+    var onDragEnd: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.muted.opacity(0.65))
-                .padding(.leading, 4)
-                .help("拖动移动悬浮条位置")
+        HStack(spacing: 6) {
+            ZStack {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.muted.opacity(0.8))
+                    .allowsHitTesting(false)
+                HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动悬浮条",
+                            onMoved: onDragMoved, onDragEnd: onDragEnd)
+            }
+            .frame(width: 26, height: 34)
+            .accessibilityLabel("拖动悬浮条")
 
-            sourceMenu
+            sourceButton
 
-            Theme.separator.frame(height: 22)
+            HUDDragDivider(onMoved: onDragMoved, onDragEnd: onDragEnd)
 
             HStack(spacing: 0) {
                 Button { model.capture.microphone.toggle() } label: {
@@ -214,7 +533,7 @@ struct FloatingLaunchBar: View {
             .buttonStyle(StudioButton(plain: true, height: 32))
             .help(model.capture.systemAudio ? "关闭系统声音" : "开启系统声音")
 
-            Theme.separator.frame(height: 22)
+            HUDDragDivider(onMoved: onDragMoved, onDragEnd: onDragEnd)
 
             compactMenu(
                 title: model.capture.countdown == 0 ? "无" : "\(model.capture.countdown)秒",
@@ -230,7 +549,7 @@ struct FloatingLaunchBar: View {
                 options: [(60, "60 fps（推荐）"), (30, "30 fps")]
             )
 
-            Theme.separator.frame(height: 22)
+            HUDDragDivider(onMoved: onDragMoved, onDragEnd: onDragEnd)
 
             Button { model.startCurrentCapture(fromFloatingBar: true) } label: {
                 HStack(spacing: 7) {
@@ -245,7 +564,7 @@ struct FloatingLaunchBar: View {
 
             Menu {
                 Button { model.openStudioWindow() } label: {
-                    Label("打开选源大窗（缩略图预览）", systemImage: "macwindow.on.rectangle")
+                    Label("打开选源大窗", systemImage: "macwindow.on.rectangle")
                 }
                 Button { model.openDemo() } label: {
                     Label("打开内置示例工程", systemImage: "play.rectangle")
@@ -291,64 +610,26 @@ struct FloatingLaunchBar: View {
         .fixedSize()
     }
 
-    private var sourceMenu: some View {
-        Menu {
-            Section("录制整个屏幕") {
-                if catalog.displays.isEmpty {
-                    Button("刷新屏幕列表") { Task { await catalog.reload() } }
-                } else {
-                    ForEach(catalog.displays) { item in
-                        Button {
-                            model.capture.mode = .screen
-                            model.capture.displayID = item.id
-                            model.capture.region = nil
-                        } label: {
-                            let active = model.capture.mode == .screen && model.selectedDisplay?.id == item.id
-                            if active { Label(item.name, systemImage: "checkmark") }
-                            else { Text(item.name) }
-                        }
-                    }
-                }
-            }
-            Divider()
-            Menu("录制单个窗口") {
-                Button { model.openStudioWindow(mode: .window) } label: {
-                    Label("打开缩略图预览选窗口…", systemImage: "rectangle.grid.2x2")
-                }
-                if !catalog.windows.isEmpty {
-                    Divider()
-                    ForEach(catalog.windows.prefix(15)) { item in
-                        Button {
-                            model.capture.mode = .window
-                            model.capture.windowID = item.id
-                        } label: {
-                            let active = model.capture.mode == .window && model.selectedWindow?.id == item.id
-                            if active { Label(item.label, systemImage: "checkmark") }
-                            else { Text(item.label) }
-                        }
-                    }
-                }
-            }
-            Button { model.pickRegion(returnToFloatingBar: true) } label: {
-                Label(model.capture.mode == .region && model.capture.region != nil ? "重新框选区域…" : "框选录制区域…",
-                      systemImage: "rectangle.dashed")
-            }
-            Divider()
-            Button { Task { await catalog.reload() } } label: {
-                Label("刷新来源列表", systemImage: "arrow.clockwise")
-            }
-        } label: {
+    private var sourceButton: some View {
+        let needsPerm = catalog.needsPermission || (catalog.loadedOnce && catalog.errorMessage != nil)
+        return Button { model.toggleSourcePicker() } label: {
             HStack(spacing: 6) {
-                Image(systemName: model.capture.mode.symbol).foregroundStyle(Theme.ice)
-                Text(model.captureSourceName).font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1).frame(maxWidth: 118)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(Theme.muted)
+                Image(systemName: model.capture.mode.symbol)
+                    .foregroundStyle(needsPerm ? Theme.peach : Theme.ice)
+                Text(needsPerm ? "开启录屏权限" : model.captureSourceName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 124)
+                Image(systemName: model.sourcePickerVisible ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(model.sourcePickerVisible ? Theme.orange : Theme.muted)
             }
             .padding(.horizontal, 11).frame(height: 34)
-            .background(.white.opacity(0.07), in: Capsule())
+            .background(model.sourcePickerVisible ? Theme.orange.opacity(0.18) : .white.opacity(0.075), in: Capsule())
+            .overlay(Capsule().strokeBorder(model.sourcePickerVisible ? Theme.orange.opacity(0.75) : .clear, lineWidth: 1))
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help("切换录屏来源（屏幕 / 窗口 / 区域）")
+        .buttonStyle(.plain)
+        .help("预览并切换录屏来源（屏幕 / 窗口 / 区域）")
     }
 
     private func compactMenu(title: String, icon: String, selection: Binding<Int>, options: [(Int, String)]) -> some View {
@@ -369,10 +650,284 @@ struct FloatingLaunchBar: View {
     }
 }
 
+/// 悬浮选源预览面板：点击浮条来源按钮即时弹出，提供屏幕/窗口/区域实时缩略图卡片与权限引导。
+struct FloatingSourcePickerView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var catalog: CaptureCatalog
+    let close: () -> Void
+
+    private var mode: SourceMode { model.capture.mode }
+
+    private var panelSize: CGSize {
+        if catalog.needsPermission || catalog.errorMessage != nil {
+            return CGSize(width: 440, height: 256)
+        }
+        switch mode {
+        case .screen:
+            return catalog.displays.count <= 1 ? CGSize(width: 468, height: 348) : CGSize(width: 580, height: 368)
+        case .window:
+            return CGSize(width: 580, height: 408)
+        case .region:
+            return CGSize(width: 468, height: 386)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Segments(
+                    value: $model.capture.mode,
+                    choices: SourceMode.allCases.map { ($0, $0.rawValue, $0.symbol) },
+                    height: 30
+                )
+                SymbolButton(icon: "arrow.clockwise", title: "刷新屏幕与窗口预览") {
+                    Task { await catalog.reload() }
+                }
+                .disabled(catalog.loading)
+                SymbolButton(icon: "xmark", title: "关闭预览面板", action: close)
+            }
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(14)
+        .frame(width: panelSize.width, height: panelSize.height)
+        .background(Theme.color("#15171D").opacity(0.97), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .foregroundStyle(Theme.text)
+        .preferredColorScheme(.dark)
+        .onChange(of: model.capture.mode) { _, _ in
+            DispatchQueue.main.async { model.hud.refreshSourcePickerLayout() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            #if !STUDIO_SHOTS
+            if !catalog.loading && (catalog.needsPermission || catalog.displays.isEmpty) {
+                Task { await catalog.reload() }
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if catalog.needsPermission || catalog.errorMessage != nil {
+            VStack(spacing: 14) {
+                Image(systemName: "display.badge.checkmark")
+                    .font(.system(size: 36))
+                    .foregroundStyle(Theme.peach)
+                Text("需要开启「屏幕录制」权限")
+                    .font(.system(size: 15, weight: .semibold))
+                Text(catalog.errorMessage ?? "开启后即可实时预览屏幕和窗口画面，并开始 60 fps 录屏。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                HStack(spacing: 10) {
+                    Button("开启录屏权限") {
+                        CaptureCatalog.requestScreenCapturePermission()
+                        Task { await catalog.reload() }
+                    }
+                    .buttonStyle(StudioButton(highlighted: true, height: 34, radius: 10))
+                    Button("已开启，刷新预览") {
+                        Task { await catalog.reload() }
+                    }
+                    .buttonStyle(StudioButton(height: 34, radius: 10))
+                }
+                Button {
+                    close()
+                    model.openDemo()
+                } label: {
+                    Text("先打开内置示例工程看看效果 →")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.ice)
+                }
+                .buttonStyle(.plain)
+            }
+        } else if catalog.loading && !catalog.loadedOnce {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text("正在获取屏幕和窗口预览…").font(.system(size: 12)).foregroundStyle(Theme.muted)
+            }
+        } else {
+            switch mode {
+            case .screen:
+                screenGrid
+            case .window:
+                windowGrid
+            case .region:
+                regionPreview
+            }
+        }
+    }
+
+    @ViewBuilder private var screenGrid: some View {
+        if catalog.displays.isEmpty {
+            emptyState("暂时没有检测到可录制的显示器")
+        } else if catalog.displays.count == 1, let item = catalog.displays.first {
+            VStack(spacing: 8) {
+                SourceCard(
+                    title: item.name.components(separatedBy: "（").first ?? item.name,
+                    size: item.frame.size,
+                    icon: nil,
+                    symbol: SourceMode.screen.symbol,
+                    selected: model.capture.mode == .screen && model.selectedDisplay?.id == item.id,
+                    large: true,
+                    compact: true,
+                    filter: { SCContentFilter(display: item.display, excludingApplications: catalog.excluded, exceptingWindows: []) }
+                ) {
+                    selectDisplay(item)
+                }
+                .id("picker-display-\(item.id)")
+                Text("点击预览卡片即可选定并关闭")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.muted)
+            }
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    ForEach(catalog.displays) { item in
+                        SourceCard(
+                            title: item.name.components(separatedBy: "（").first ?? item.name,
+                            size: item.frame.size,
+                            icon: nil,
+                            symbol: SourceMode.screen.symbol,
+                            selected: model.capture.mode == .screen && model.selectedDisplay?.id == item.id,
+                            large: false,
+                            compact: true,
+                            filter: { SCContentFilter(display: item.display, excludingApplications: catalog.excluded, exceptingWindows: []) }
+                        ) {
+                            selectDisplay(item)
+                        }
+                        .id("picker-display-\(item.id)")
+                    }
+                }
+                .padding(2)
+            }
+        }
+    }
+
+    @ViewBuilder private var windowGrid: some View {
+        if catalog.windows.isEmpty {
+            emptyState("暂时没有可录制的桌面窗口")
+        } else {
+            VStack(spacing: 8) {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        ForEach(catalog.windows) { item in
+                            SourceCard(
+                                title: item.label,
+                                size: item.frame.size,
+                                icon: CaptureCatalog.icon(for: item.pid),
+                                symbol: SourceMode.window.symbol,
+                                selected: model.capture.mode == .window && model.selectedWindow?.id == item.id,
+                                large: false,
+                                compact: true,
+                                filter: { SCContentFilter(desktopIndependentWindow: item.window) }
+                            ) {
+                                selectWindow(item)
+                            }
+                            .id("picker-window-\(item.id)")
+                        }
+                    }
+                    .padding(2)
+                }
+                HStack {
+                    Text("共 \(catalog.windows.count) 个窗口 · 点击卡片立即选定")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var regionPreview: some View {
+        if let display = model.selectedDisplay {
+            VStack(spacing: 10) {
+                if catalog.displays.count > 1 {
+                    HStack(spacing: 6) {
+                        ForEach(catalog.displays) { item in
+                            let active = item.id == display.id
+                            Button {
+                                model.capture.displayID = item.id
+                                model.capture.region = nil
+                            } label: {
+                                Text(item.name.components(separatedBy: "（").first ?? item.name)
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                    .padding(.horizontal, 10).frame(height: 26)
+                                    .background(active ? Theme.orange.opacity(0.22) : .white.opacity(0.06), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(active ? Theme.orange : .clear, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+                }
+                SourceCard(
+                    title: model.capture.region.map { "已框选区域（\(Int($0.width)) × \(Int($0.height))）" }
+                        ?? (display.name.components(separatedBy: "（").first ?? display.name),
+                    size: display.frame.size,
+                    icon: nil,
+                    symbol: SourceMode.region.symbol,
+                    selected: model.capture.region != nil,
+                    large: true,
+                    compact: true,
+                    highlightRegion: model.capture.region,
+                    filter: { SCContentFilter(display: display.display, excludingApplications: catalog.excluded, exceptingWindows: []) }
+                ) {
+                    model.pickRegion(returnToFloatingBar: true)
+                }
+                .id("picker-region-\(display.id)")
+                HStack(spacing: 10) {
+                    Button(model.capture.region == nil ? "在屏幕上框选区域" : "重新框选区域") {
+                        model.pickRegion(returnToFloatingBar: true)
+                    }
+                    .buttonStyle(StudioButton(highlighted: true, height: 34, radius: 10))
+                    if model.capture.region != nil {
+                        Button("完成") { close() }
+                            .buttonStyle(StudioButton(height: 34, radius: 10))
+                    }
+                }
+            }
+        } else {
+            emptyState("未检测到可用显示器")
+        }
+    }
+
+    private func emptyState(_ text: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: mode.symbol).font(.system(size: 32)).foregroundStyle(Theme.muted)
+            Text(text).font(.system(size: 13)).foregroundStyle(Theme.muted)
+            Button("刷新预览") { Task { await catalog.reload() } }
+                .buttonStyle(StudioButton(height: 32))
+        }
+    }
+
+    private func selectDisplay(_ item: CaptureCatalog.DisplayOption) {
+        model.capture.mode = .screen
+        model.capture.displayID = item.id
+        model.capture.region = nil
+        SourceHighlightOverlay.flash(quartzRect: item.frame, isScreen: true)
+        close()
+    }
+
+    private func selectWindow(_ item: CaptureCatalog.WindowOption) {
+        model.capture.mode = .window
+        model.capture.windowID = item.id
+        SourceHighlightOverlay.flash(quartzRect: item.frame, isScreen: false)
+        close()
+    }
+}
+
 private struct RecordingControls: View {
     @ObservedObject var recorder: ScreenRecorder
     let cancel: () -> Void
     let hideBar: () -> Void
+    var onDragMoved: () -> Void = {}
 
     var body: some View {
         Group {
@@ -384,17 +939,34 @@ private struct RecordingControls: View {
                 }.frame(width: 142, height: 142)
             } else {
                 HStack(spacing: 10) {
+                    ZStack {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.muted.opacity(0.75))
+                            .allowsHitTesting(false)
+                        HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动录制条",
+                                    onMoved: onDragMoved, onDragEnd: onDragMoved)
+                    }
+                    .frame(width: 20, height: 32)
                     switch recorder.phase {
                     case .recording:
-                        Circle().fill(Theme.orange).frame(width: 9, height: 9)
-                        if let start = recorder.startedAt {
-                            TimelineView(.periodic(from: start, by: 1)) { context in
-                                let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
-                                Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
-                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                    .frame(width: 48, alignment: .leading)
+                        ZStack {
+                            HStack(spacing: 8) {
+                                Circle().fill(Theme.orange).frame(width: 9, height: 9)
+                                if let start = recorder.startedAt {
+                                    TimelineView(.periodic(from: start, by: 1)) { context in
+                                        let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
+                                        Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
+                                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                            .frame(width: 48, alignment: .leading)
+                                    }
+                                }
                             }
+                            .allowsHitTesting(false)
+                            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动录制条",
+                                        onMoved: onDragMoved, onDragEnd: onDragMoved)
                         }
+                        .frame(width: 65, height: 32)
                         Button(action: recorder.stop) { Label("停止并编辑", systemImage: "stop.fill") }
                             .buttonStyle(StudioButton(highlighted: true, height: 32, radius: 16))
                         SymbolButton(icon: "eye.slash", title: "隐藏浮条（顶部状态栏可随时停止）", action: hideBar)
@@ -408,7 +980,7 @@ private struct RecordingControls: View {
                         Text("保存中…")
                     }
                 }
-                .padding(.horizontal, 14).frame(height: 48)
+                .padding(.horizontal, 12).frame(height: 48)
             }
         }
         .fixedSize()
