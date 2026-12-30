@@ -81,13 +81,16 @@ struct CaptureStudioView: View {
         if let message = catalog.errorMessage {
             VStack(spacing: 18) {
                 Image(systemName: "display.badge.checkmark").font(.system(size: 44)).foregroundStyle(Theme.ice)
-                Text(message).foregroundStyle(Theme.muted)
-                Button("允许录屏") {
-                    if CGRequestScreenCaptureAccess() { Task { await catalog.reload() } }
-                    else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }.buttonStyle(StudioButton(highlighted: true, height: 34))
+                Text(message).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button("开启录屏权限") {
+                        CaptureCatalog.requestScreenCapturePermission()
+                        Task { await catalog.reload() }
+                    }.buttonStyle(StudioButton(highlighted: true, height: 34))
+                    Button("已开启，刷新") {
+                        Task { await catalog.reload() }
+                    }.buttonStyle(StudioButton(height: 34))
+                }
             }
         } else if catalog.loading && !catalog.loadedOnce {
             ProgressView()
@@ -117,9 +120,11 @@ struct CaptureStudioView: View {
             }
         } else {
             ForEach(catalog.displays) { item in
+                let regionOverlay = (mode == .region && item.id == display?.id) ? model.capture.region : nil
                 SourceCard(title: item.name.components(separatedBy: "（").first ?? item.name,
                            size: item.frame.size, icon: nil, symbol: mode.symbol,
-                           selected: item.id == display?.id, large: large, filter: {
+                           selected: item.id == display?.id, large: large,
+                           highlightRegion: regionOverlay, filter: {
                     SCContentFilter(display: item.display, excludingApplications: catalog.excluded, exceptingWindows: [])
                 }) { model.capture.displayID = item.id }
                 .id("display-\(item.id)")
@@ -224,54 +229,87 @@ struct CaptureStudioView: View {
     }
 }
 
-private struct SourceCard: View {
+struct SourceCard: View {
     let title: String
     let size: CGSize
     let icon: NSImage?
     let symbol: String
     let selected: Bool
     let large: Bool
+    var compact = false
+    var highlightRegion: CGRect? = nil
     let filter: () -> SCContentFilter
     let action: () -> Void
     @ViewState private var thumbnail: CGImage?
     @ViewState private var unavailable = false
 
     var body: some View {
+        let innerRadius: CGFloat = compact ? 9 : 11
+        let outerRadius: CGFloat = compact ? 12 : 15
         Button(action: action) {
-            VStack(spacing: 11) {
+            VStack(spacing: compact ? 7 : 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 11).fill(Theme.panel)
+                    RoundedRectangle(cornerRadius: innerRadius).fill(Theme.panel)
                     if let thumbnail {
-                        Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
+                        Image(decorative: thumbnail, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .overlay {
+                                if let region = highlightRegion, size.width > 0, size.height > 0 {
+                                    GeometryReader { geo in
+                                        let rx = max(0, min(1, region.minX / size.width)) * geo.size.width
+                                        let ry = max(0, min(1, region.minY / size.height)) * geo.size.height
+                                        let rw = max(4, min(geo.size.width - rx, region.width / size.width * geo.size.width))
+                                        let rh = max(4, min(geo.size.height - ry, region.height / size.height * geo.size.height))
+                                        ZStack(alignment: .topLeading) {
+                                            Rectangle().fill(.black.opacity(0.35))
+                                            Rectangle()
+                                                .fill(Theme.orange.opacity(0.14))
+                                                .overlay(
+                                                    Rectangle().strokeBorder(Theme.orange, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                                                )
+                                                .frame(width: rw, height: rh)
+                                                .offset(x: rx, y: ry)
+                                        }
+                                    }
+                                }
+                            }
                     } else if unavailable {
-                        Label("预览暂不可用", systemImage: symbol).foregroundStyle(Theme.muted)
+                        Label("预览暂不可用", systemImage: symbol)
+                            .font(.system(size: compact ? 11.5 : 13))
+                            .foregroundStyle(Theme.muted)
                     } else { ProgressView().controlSize(.small) }
                 }
                 .aspectRatio(1.7, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-                .padding(4)
-                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(selected ? Theme.orange : Theme.line, lineWidth: selected ? 2 : 1))
+                .clipShape(RoundedRectangle(cornerRadius: innerRadius))
+                .padding(compact ? 3 : 4)
+                .overlay(RoundedRectangle(cornerRadius: outerRadius).strokeBorder(selected ? Theme.orange : Theme.line, lineWidth: selected ? 2 : 1))
                 .overlay(alignment: .topTrailing) {
                     if selected {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 22))
-                            .foregroundStyle(.white, Theme.orange).shadow(radius: 4).padding(14)
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: compact ? 18 : 22))
+                            .foregroundStyle(.white, Theme.orange)
+                            .shadow(radius: 4)
+                            .padding(compact ? 10 : 14)
                     }
                 }
-                HStack(spacing: 7) {
-                    if let icon { Image(nsImage: icon).resizable().frame(width: 18, height: 18) }
-                    else { Image(systemName: symbol).foregroundStyle(Theme.ice) }
-                    Text(title).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 10)
-                    Text("\(Int(size.width)) × \(Int(size.height))").font(.system(size: 11, design: .monospaced))
+                HStack(spacing: 6) {
+                    if let icon { Image(nsImage: icon).resizable().frame(width: compact ? 15 : 18, height: compact ? 15 : 18) }
+                    else { Image(systemName: symbol).font(.system(size: compact ? 11.5 : 13)).foregroundStyle(Theme.ice) }
+                    Text(title).font(.system(size: compact ? 12 : 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text("\(Int(size.width)) × \(Int(size.height))")
+                        .font(.system(size: compact ? 10 : 11, design: .monospaced))
                         .foregroundStyle(Theme.muted)
-                }.padding(.horizontal, 5)
+                }.padding(.horizontal, 4)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .task(id: large) {
             let config = SCStreamConfiguration()
-            let dimensions = CaptureGeometry.pixelSize(points: size, scale: 2, maxLongSide: large ? 1500 : 750)
+            let maxSide = compact ? (large ? 960 : 540) : (large ? 1500 : 750)
+            let dimensions = CaptureGeometry.pixelSize(points: size, scale: 2, maxLongSide: maxSide)
             config.width = dimensions.0
             config.height = dimensions.1
             config.showsCursor = false
@@ -280,8 +318,9 @@ private struct SourceCard: View {
             while !Task.isCancelled {
                 if let image = try? await SCScreenshotManager.captureImage(contentFilter: source, configuration: config) {
                     thumbnail = image
+                    unavailable = false
                 } else { unavailable = true }
-                try? await Task.sleep(for: .seconds(large ? 1 : 2))
+                try? await Task.sleep(for: .seconds(large ? 1.2 : 2.2))
             }
         }
     }

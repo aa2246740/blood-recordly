@@ -212,9 +212,72 @@ enum StudioShots {
         guard frames.count > 145, elapsed > 2.9 else { throw StudioError(message: "60 fps 视频播放异常") }
     }
 
+    static func captureWindow(_ window: NSWindow, _ name: String) async throws {
+        try await Task.sleep(for: .milliseconds(550))
+        let src = try await windowSource(window)
+        let cfg = SCStreamConfiguration()
+        cfg.width = Int(window.frame.width * 2)
+        cfg.height = Int(window.frame.height * 2)
+        cfg.ignoreShadowsSingleWindow = true
+        cfg.showsCursor = false
+        let img = try await SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(desktopIndependentWindow: src), configuration: cfg
+        )
+        guard let dest = CGImageDestinationCreateWithURL(
+            folder.appendingPathComponent(name + ".png") as CFURL, "public.png" as CFString, 1, nil
+        ) else { throw StudioError(message: "无法创建截图 \(name)") }
+        CGImageDestinationAddImage(dest, img, nil)
+        guard CGImageDestinationFinalize(dest) else { throw StudioError(message: "无法保存截图 \(name)") }
+        print(name, img.width, img.height)
+    }
+
+    static func sendClick(at localPoint: CGPoint, in window: NSWindow) async throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let ev = NSEvent.mouseEvent(
+                with: type,
+                location: localPoint,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            )!
+            NSApp.sendEvent(ev)
+            try await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
+    static func dragWindow(window: NSWindow, localStart: CGPoint, delta: CGPoint) async throws {
+        let screenStart = window.convertPoint(toScreen: localStart)
+        let steps = 8
+        for step in 0...steps {
+            let t = CGFloat(step) / CGFloat(steps)
+            let screenPos = CGPoint(x: screenStart.x + delta.x * t, y: screenStart.y + delta.y * t)
+            let localPos = window.convertPoint(fromScreen: screenPos)
+            let type: NSEvent.EventType = step == 0 ? .leftMouseDown : (step == steps ? .leftMouseUp : .leftMouseDragged)
+            let ev = NSEvent.mouseEvent(
+                with: type,
+                location: localPos,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: step,
+                clickCount: 1,
+                pressure: step == steps ? 0 : 1
+            )!
+            NSApp.sendEvent(ev)
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
     static func exerciseRecording(window: NSWindow, model: AppModel) async throws {
         let recorder = AppModel()
         recorder.catalog.loadedOnce = true
+        recorder.catalog.needsPermission = false
+        recorder.catalog.errorMessage = nil
         recorder.catalog.windows = model.catalog.windows
         recorder.capture.mode = .window
         recorder.showFloatingLaunchBar()
@@ -229,23 +292,125 @@ enum StudioShots {
               launchBar.windowNumber != launchUnder, launchBar.windowNumber != launchCorner else {
             throw StudioError(message: "录制前桌面悬浮条尺寸或点击穿透检查未通过")
         }
-        if let src = try? await windowSource(launchBar) {
-            let cfg = SCStreamConfiguration()
-            cfg.width = Int(launchFrame.width * 2)
-            cfg.height = Int(launchFrame.height * 2)
-            cfg.ignoreShadowsSingleWindow = true
-            cfg.showsCursor = false
-            if let img = try? await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(desktopIndependentWindow: src), configuration: cfg
-            ), let dest = CGImageDestinationCreateWithURL(
-                folder.appendingPathComponent("05_floating_launch_bar.png") as CFURL, "public.png" as CFString, 1, nil
-            ) {
-                CGImageDestinationAddImage(dest, img, nil)
-                CGImageDestinationFinalize(dest)
-                print("05_floating_launch_bar", img.width, img.height)
-            }
+        try await captureWindow(launchBar, "05_floating_launch_bar")
+
+        // 1. 真鼠标拖动左侧 ≡ 手柄
+        let beforeDrag = launchBar.frame.origin
+        try await dragWindow(window: launchBar, localStart: CGPoint(x: 22, y: launchFrame.height / 2), delta: CGPoint(x: 130, y: 90))
+        let afterHandleDrag = launchBar.frame.origin
+        print("拖动浮条手柄位移", afterHandleDrag.x - beforeDrag.x, afterHandleDrag.y - beforeDrag.y)
+        guard afterHandleDrag.x - beforeDrag.x > 100, afterHandleDrag.y - beforeDrag.y > 70 else {
+            throw StudioError(message: "录制前浮条左侧手柄无法拖动")
         }
+
+        // 2. 隐藏后再呼出应恢复上次拖动的位置
         recorder.hideFloatingLaunchBar()
+        try await Task.sleep(for: .milliseconds(120))
+        recorder.showFloatingLaunchBar()
+        try await Task.sleep(for: .milliseconds(200))
+        guard let restoredBar = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue == "launch" }) else {
+            throw StudioError(message: "重新呼出浮条失败")
+        }
+        print("重开浮条位置差", abs(restoredBar.frame.midX - (afterHandleDrag.x + launchFrame.width / 2)),
+              abs(restoredBar.frame.minY - afterHandleDrag.y))
+        guard abs(restoredBar.frame.minY - afterHandleDrag.y) < 3 else {
+            throw StudioError(message: "浮条未记住拖动后的位置")
+        }
+
+        // 3. 真鼠标点击选源按钮弹出实时缩略图预览面板
+        try await sendClick(at: CGPoint(x: 92, y: restoredBar.frame.height / 2), in: restoredBar)
+        try await Task.sleep(for: .milliseconds(350))
+        guard recorder.sourcePickerVisible,
+              let picker = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue == "source-picker" }) else {
+            throw StudioError(message: "点击浮条选源按钮未弹出缩略图预览面板")
+        }
+        print("选源预览面板", picker.frame, "浮条顶部", restoredBar.frame.maxY)
+        guard picker.frame.width >= 400, picker.frame.height >= 220 else {
+            throw StudioError(message: "选源预览面板尺寸异常")
+        }
+        try await captureWindow(picker, "06_source_picker_popover")
+
+        // 4. 选源面板打开时拖动浮条，面板应同步跟随移动
+        let pickerBefore = picker.frame.origin
+        try await dragWindow(window: restoredBar, localStart: CGPoint(x: 22, y: restoredBar.frame.height / 2), delta: CGPoint(x: -60, y: 30))
+        let pickerAfter = picker.frame.origin
+        print("浮条拖动时选源面板跟随位移", pickerAfter.x - pickerBefore.x, pickerAfter.y - pickerBefore.y)
+        guard abs((pickerAfter.x - pickerBefore.x) + 60) < 12, abs((pickerAfter.y - pickerBefore.y) - 30) < 12 else {
+            throw StudioError(message: "拖动浮条时选源面板未同步跟随")
+        }
+
+        // 4.5 真鼠标拖动浮条第 1 条分隔线区也应可移动
+        let beforeBlankDrag = restoredBar.frame.origin
+        try await dragWindow(window: restoredBar, localStart: CGPoint(x: 175, y: restoredBar.frame.height / 2), delta: CGPoint(x: 40, y: -20))
+        let afterBlankDrag = restoredBar.frame.origin
+        print("拖动浮条分隔区位移", afterBlankDrag.x - beforeBlankDrag.x, afterBlankDrag.y - beforeBlankDrag.y)
+        guard afterBlankDrag.x - beforeBlankDrag.x > 25 else {
+            throw StudioError(message: "拖动浮条分隔区域未生效")
+        }
+
+        // 4.8 真鼠标点击选源弹窗顶部三段 Tab（整个屏幕 / 自选区域 / 单个窗口）
+        func clickTab(_ fraction: CGFloat) async throws {
+            let segWidth = picker.frame.width - 104
+            let x = 14 + segWidth * fraction
+            let y = picker.frame.height - 29
+            try await sendClick(at: CGPoint(x: x, y: y), in: picker)
+            try await Task.sleep(for: .milliseconds(220))
+        }
+        try await clickTab(0.16)
+        guard recorder.capture.mode == .screen else { throw StudioError(message: "点击整个屏幕 Tab 未切换") }
+        try await clickTab(0.84)
+        guard recorder.capture.mode == .region else { throw StudioError(message: "点击自选区域 Tab 未切换") }
+        try await clickTab(0.50)
+        guard recorder.capture.mode == .window else { throw StudioError(message: "点击单个窗口 Tab 未切换") }
+
+        // 5. 真鼠标点击预览面板中的窗口卡片，自动选定并关闭预览面板
+        try await sendClick(at: CGPoint(x: 150, y: picker.frame.height - 150), in: picker)
+        try await Task.sleep(for: .milliseconds(250))
+        guard !recorder.sourcePickerVisible, recorder.capture.mode == .window,
+              recorder.capture.windowID == model.catalog.windows[0].id else {
+            throw StudioError(message: "点击选源预览卡片未选中窗口或未关闭面板")
+        }
+
+        // 6. 未授权时点浮条「开始录制」应自动弹出权限引导面板（绝不静默失败），且 Esc 可关闭
+        let savedWindows = recorder.catalog.windows
+        recorder.catalog.windows = []
+        recorder.catalog.displays = []
+        recorder.catalog.needsPermission = true
+        recorder.catalog.errorMessage = "需要「屏幕录制」权限，开启后才能实时预览并录制屏幕或窗口。"
+        recorder.startCurrentCapture(fromFloatingBar: true)
+        try await Task.sleep(for: .milliseconds(450))
+        guard recorder.sourcePickerVisible,
+              let permPicker = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue == "source-picker" }) else {
+            throw StudioError(message: "未授权时从浮条点开始录制静默失败，未弹出权限引导")
+        }
+        try await captureWindow(permPicker, "07_source_picker_permission")
+        sendKey(53, "\u{1b}", to: permPicker)
+        try await Task.sleep(for: .milliseconds(180))
+        guard !recorder.sourcePickerVisible else {
+            throw StudioError(message: "按 Esc 未关闭选源/权限预览面板")
+        }
+
+        // 7. 恢复正常状态，真鼠标点击麦克风、系统声音与关闭按钮
+        recorder.catalog.needsPermission = false
+        recorder.catalog.errorMessage = nil
+        recorder.catalog.windows = savedWindows
+        try await Task.sleep(for: .milliseconds(200))
+        let micBefore = recorder.capture.microphone
+        let sysBefore = recorder.capture.systemAudio
+        // 点麦克风图标与系统声音图标
+        try await sendClick(at: CGPoint(x: 204, y: restoredBar.frame.height / 2), in: restoredBar)
+        try await sendClick(at: CGPoint(x: 268, y: restoredBar.frame.height / 2), in: restoredBar)
+        print("浮条音频开关切换", micBefore, "->", recorder.capture.microphone, "|", sysBefore, "->", recorder.capture.systemAudio)
+        guard recorder.capture.microphone != micBefore, recorder.capture.systemAudio != sysBefore else {
+            throw StudioError(message: "浮条麦克风或系统声音按钮点击未生效")
+        }
+        // 点最右侧 × 隐藏浮条
+        try await sendClick(at: CGPoint(x: restoredBar.frame.width - 24, y: restoredBar.frame.height / 2), in: restoredBar)
+        try await Task.sleep(for: .milliseconds(180))
+        guard !recorder.floatingBarVisible else {
+            throw StudioError(message: "点击浮条关闭按钮未隐藏浮条")
+        }
+        print("录制前浮条全控件拖拽与点击实测通过")
 
         let target = CaptureTarget.window(model.catalog.windows[0])
         let dir = folder.deletingLastPathComponent().appendingPathComponent("test-recordings")
@@ -262,6 +427,14 @@ enum StudioShots {
         let corner = NSWindow.windowNumber(at: CGPoint(x: actual.minX + 1, y: actual.minY + 1), belowWindowWithWindowNumber: 0)
         print("透明圆角是否拦截点击", bar?.windowNumber == corner)
         print("浮条窗口", actual, "下方 1 点是否仍拦截点击", bar?.windowNumber == under)
+        guard let bar else { throw StudioError(message: "未找到录制中控制条") }
+        let recBeforeDrag = bar.frame.origin
+        try await dragWindow(window: bar, localStart: CGPoint(x: 20, y: actual.height / 2), delta: CGPoint(x: 80, y: 60))
+        let recAfterDrag = bar.frame.origin
+        print("录制中浮条拖动位移", recAfterDrag.x - recBeforeDrag.x, recAfterDrag.y - recBeforeDrag.y)
+        guard recAfterDrag.x - recBeforeDrag.x > 60, recAfterDrag.y - recBeforeDrag.y > 40 else {
+            throw StudioError(message: "录制中浮条左侧手柄无法拖动")
+        }
         window.isReleasedWhenClosed = false
         window.close()
         try await Task.sleep(for: .milliseconds(200))
@@ -269,7 +442,7 @@ enum StudioShots {
         recorder.recorder.stop()
         for _ in 0..<120 where recorder.recorder.isActive { try await Task.sleep(for: .milliseconds(100)) }
         guard recorder.recorder.lastResult != nil, actual.height == 48,
-              bar?.windowNumber != under, bar?.windowNumber != corner else { throw StudioError(message: recorder.alert ?? "录制控制条未通过检查") }
+              bar.windowNumber != under, bar.windowNumber != corner else { throw StudioError(message: recorder.alert ?? "录制控制条未通过检查") }
         print("录制测试通过", recorder.recorder.lastResult!.videoURL.path)
     }
 }
