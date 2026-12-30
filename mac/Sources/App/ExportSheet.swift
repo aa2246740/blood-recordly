@@ -13,10 +13,10 @@ struct ExportSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Image(systemName: "square.and.arrow.up").foregroundStyle(Theme.peach).font(.system(size: 18))
-                Text("导出成片").font(.system(size: 19, weight: .semibold))
+                Text(L.t("导出视频", "Export Video")).font(.system(size: 19, weight: .semibold))
                 Spacer()
                 if !running {
-                    SymbolButton(icon: "xmark", title: "关闭") { model.showExport = false }
+                    SymbolButton(icon: "xmark", title: L.t("关闭", "Close")) { model.showExport = false }
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -39,14 +39,14 @@ struct ExportSheet: View {
     @ViewBuilder private func configuration(_ project: StudioProject) -> some View {
         let widths = project.presetWidths(source: model.sourceSize)
         VStack(spacing: 12) {
-            row("格式") {
+            row(L.t("格式", "Format")) {
                 Segments(value: $model.outputFormat, choices: [(.mp4, "MP4", "film"), (.gif, "GIF", "photo.stack")])
             }
-            row("分辨率") {
+            row(L.t("分辨率", "Resolution")) {
                 Segments(value: model.binding(\.width, in: project),
-                         choices: [(0, "原分辨率", ""), (widths[1], "1080p", ""), (widths[2], "4K", "")])
+                         choices: [(0, L.t("原分辨率", "Original"), ""), (widths[1], "1080p", ""), (widths[2], "4K", "")])
             }
-            row("帧率") {
+            row(L.t("帧率", "Frame Rate")) {
                 Segments(value: model.binding(\.fps, in: project),
                          choices: [(60, "60 fps", ""), (30, "30 fps", "")])
             }
@@ -55,22 +55,23 @@ struct ExportSheet: View {
         if hardware {
             #if DUOJING_HAS_X264
             VStack(alignment: .leading, spacing: 10) {
-                Text("编码预设").fontWeight(.semibold)
-                preset(.auto, icon: "bolt.fill", detail: "最快出片", code: "x264")
-                preset(.balanced, icon: "slider.horizontal.3", detail: "体积减约 42% · 支持网页秒开", code: "balanced")
-                preset(.vt, icon: "leaf.fill", detail: "功耗约 3.5 W · 适合长视频", code: "vt")
+                Text(L.t("编码预设", "Preset")).fontWeight(.semibold)
+                preset(.auto, icon: "bolt.fill", detail: L.t("最快出片", "Fastest export"), code: "x264")
+                preset(.balanced, icon: "slider.horizontal.3", detail: L.t("体积减约 42% · 支持网页秒开", "~42% smaller · Web faststart"), code: "balanced")
+                preset(.vt, icon: "leaf.fill", detail: L.t("功耗约 3.5 W · 适合长视频", "~3.5 W · Great for long videos"), code: "vt")
             }
             #else
-            Text("使用低功耗硬件编码").foregroundStyle(Theme.muted)
+            Text(L.t("使用低功耗硬件编码", "Using power-saving hardware encoding")).foregroundStyle(Theme.muted)
             #endif
         } else {
-            Text("兼容导出使用原画面比例和经典放大，不含壁纸与阴影。")
+            Text(L.t("兼容导出使用原比例和经典放大，不含壁纸与阴影。",
+                     "Compatibility mode uses original aspect ratio and classic zoom without wallpaper or shadow."))
                 .foregroundStyle(Theme.muted).font(.system(size: 12))
         }
-        DisclosureGroup("高级选项", isExpanded: $advanced) {
+        DisclosureGroup(L.t("高级选项", "Advanced"), isExpanded: $advanced) {
             let choices: [(RenderEngine, String, String)] = model.outputFormat == .gif
                 ? [(.rust, "Rust", ""), (.blood, "Blood", "")]
-                : [(.metal, "极速硬件 Metal", ""), (.rust, "Rust", ""), (.blood, "Blood", "")]
+                : [(.metal, L.t("硬件 Metal", "Hardware Metal"), ""), (.rust, "Rust", ""), (.blood, "Blood", "")]
             Segments(value: Binding(get: { model.outputFormat == .gif && model.engine == .metal ? .rust : model.engine },
                                     set: { model.engine = $0 }), choices: choices)
                 .padding(.top, 6)
@@ -86,8 +87,8 @@ struct ExportSheet: View {
             Text("\(Int(size.width)) × \(Int(size.height))  ·  " + TimeFormat.short(project.outputDuration(sourceDuration: model.sourceDuration)))
                 .foregroundStyle(Theme.muted).monospacedDigit()
             Spacer()
-            Button("取消") { model.showExport = false }.buttonStyle(StudioButton(plain: true))
-            Button("选择位置并导出", action: chooseDestination)
+            Button(L.t("取消", "Cancel")) { model.showExport = false }.buttonStyle(StudioButton(plain: true))
+            Button(L.t("导出…", "Export…"), action: chooseDestination)
                 .buttonStyle(StudioButton(highlighted: true, height: 35)).keyboardShortcut(.defaultAction)
                 .disabled(!issues.isEmpty)
         }
@@ -95,7 +96,7 @@ struct ExportSheet: View {
 
     private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack {
-            Text(title).frame(width: 78, alignment: .leading)
+            Text(title).frame(width: 88, alignment: .leading)
             content()
         }
     }
@@ -113,7 +114,7 @@ struct ExportSheet: View {
                     HStack(spacing: 7) {
                         Text(profile.title).fontWeight(.semibold)
                         if profile == .balanced {
-                            Text("推荐").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.peach)
+                            Text(L.t("推荐", "Best")).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.peach)
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(Theme.orange.opacity(0.16), in: Capsule())
                         }
                     }
@@ -133,14 +134,14 @@ struct ExportSheet: View {
     private var progress: some View {
         VStack(spacing: 20) {
             HStack {
-                Text("正在导出…")
+                Text(L.t("正在导出…", "Exporting…"))
                 Spacer()
                 TimelineView(.periodic(from: model.exportStarted, by: 0.1)) { context in
                     Text(TimeFormat.clock(context.date.timeIntervalSince(model.exportStarted))).monospacedDigit()
                 }
             }
             ProgressView(value: model.progress).tint(Theme.orange).animation(.linear(duration: 0.18), value: model.progress)
-            Button("取消导出", action: model.cancelExport).buttonStyle(StudioButton())
+            Button(L.t("取消导出", "Cancel"), action: model.cancelExport).buttonStyle(StudioButton())
         }
     }
 
@@ -148,12 +149,12 @@ struct ExportSheet: View {
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         return VStack(spacing: 15) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.mint).font(.system(size: 36))
-            Text("导出完成").font(.system(size: 18, weight: .semibold))
+            Text(L.t("导出完成", "Export Complete")).font(.system(size: 18, weight: .semibold))
             Text("\(url.lastPathComponent)  ·  \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))  ·  \(TimeFormat.short(project.outputDuration(sourceDuration: model.sourceDuration)))")
                 .foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
             HStack {
-                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(StudioButton())
-                Button("立即播放") { NSWorkspace.shared.open(url) }.buttonStyle(StudioButton(highlighted: true))
+                Button(L.t("在访达中显示", "Reveal in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(StudioButton())
+                Button(L.t("立即播放", "Play Video")) { NSWorkspace.shared.open(url) }.buttonStyle(StudioButton(highlighted: true))
             }
         }.frame(maxWidth: .infinity)
     }
@@ -167,8 +168,8 @@ struct ExportSheet: View {
     private func chooseDestination() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = model.outputFormat == .gif ? [.gif] : [.mpeg4Movie]
-        panel.nameFieldStringValue = "\(model.title)-成片.\(model.outputFormat.rawValue)"
-        panel.title = "导出成片"
+        panel.nameFieldStringValue = "\(model.title)\(L.t("-成片", "-export")).\(model.outputFormat.rawValue)"
+        panel.title = L.t("导出视频", "Export Video")
         if panel.runModal() == .OK, let url = panel.url { model.export(to: url) }
     }
 }

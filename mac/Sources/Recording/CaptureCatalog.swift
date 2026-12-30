@@ -7,9 +7,16 @@ import ScreenCaptureKit
 final class CaptureCatalog: ObservableObject {
     struct DisplayOption: Identifiable, Hashable {
         let id: CGDirectDisplayID
-        let name: String
+        let rawName: String
+        let isBuiltIn: Bool
         let frame: CGRect            // Quartz 全局坐标（点）
         let display: SCDisplay
+        var shortName: String {
+            isBuiltIn ? L.t("内置屏幕", "Built-in Display") : rawName
+        }
+        var name: String {
+            "\(shortName)（\(Int(frame.width))×\(Int(frame.height))）"
+        }
         static func == (a: Self, b: Self) -> Bool { a.id == b.id }
         func hash(into h: inout Hasher) { h.combine(id) }
     }
@@ -49,7 +56,10 @@ final class CaptureCatalog: ObservableObject {
             displays = []
             windows = []
             needsPermission = true
-            errorMessage = "需要「屏幕录制」权限，开启后才能实时预览并录制屏幕或窗口。"
+            errorMessage = L.t(
+                "开启「屏幕录制」权限后，即可实时预览画面并开始 60 fps 录屏。",
+                "Allow Screen Recording access to preview displays and record at 60 fps."
+            )
             return
         }
         do {
@@ -58,10 +68,10 @@ final class CaptureCatalog: ObservableObject {
             excluded = content.applications.filter { $0.processID == ownPID }
             let screens = NSScreen.screens
             displays = content.displays.map { d in
-                let name = screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d.displayID }?
-                    .localizedName ?? "显示器 \(d.displayID)"
-                return DisplayOption(id: d.displayID, name: "\(name)（\(Int(d.frame.width))×\(Int(d.frame.height))）",
-                                     frame: d.frame, display: d)
+                let builtIn = CGDisplayIsBuiltin(d.displayID) != 0
+                let raw = screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d.displayID }?
+                    .localizedName ?? L.t("显示器 \(d.displayID)", "Display \(d.displayID)")
+                return DisplayOption(id: d.displayID, rawName: raw, isBuiltIn: builtIn, frame: d.frame, display: d)
             }
             windows = content.windows.compactMap { w in
                 guard w.windowLayer == 0, w.frame.width >= 120, w.frame.height >= 80,
@@ -77,7 +87,10 @@ final class CaptureCatalog: ObservableObject {
             displays = []
             windows = []
             needsPermission = true
-            errorMessage = "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 metal-rec，然后点击刷新。"
+            errorMessage = L.t(
+                "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 metal-rec，然后点击刷新。",
+                "Enable metal-rec in System Settings → Privacy & Security → Screen & System Audio Recording, then refresh."
+            )
         }
     }
 
@@ -111,9 +124,9 @@ enum CaptureTarget {
 
     var summary: String {
         switch self {
-        case .display(let d): return "整个显示器 · \(d.name)"
-        case .window(let w): return "窗口 · \(w.label)"
-        case .region(_, let r): return "区域 · \(Int(r.width))×\(Int(r.height))"
+        case .display(let d): return L.t("全屏 · \(d.shortName)", "Display · \(d.shortName)")
+        case .window(let w): return L.t("窗口 · \(w.label)", "Window · \(w.label)")
+        case .region(_, let r): return L.t("区域 · \(Int(r.width))×\(Int(r.height))", "Area · \(Int(r.width))×\(Int(r.height))")
         }
     }
 }

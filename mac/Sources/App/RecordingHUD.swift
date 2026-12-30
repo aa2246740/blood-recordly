@@ -460,7 +460,7 @@ private struct HUDDragDivider: View {
     var body: some View {
         ZStack {
             Theme.separator.frame(height: 22).allowsHitTesting(false)
-            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动悬浮条",
+            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: L.t("拖动调整位置", "Drag to move"),
                         onMoved: onMoved, onDragEnd: onDragEnd)
         }
         .frame(width: 12, height: 34)
@@ -471,6 +471,7 @@ private struct HUDDragDivider: View {
 struct FloatingLaunchBar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var catalog: CaptureCatalog
+    @ObservedObject private var l10n = L10n.shared
     var onDragMoved: () -> Void = {}
     var onDragEnd: () -> Void = {}
 
@@ -481,11 +482,11 @@ struct FloatingLaunchBar: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Theme.muted.opacity(0.8))
                     .allowsHitTesting(false)
-                HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动悬浮条",
+                HUDDragArea(capsuleClip: false, showHandCursor: true, tip: L.t("拖动调整位置", "Drag to move"),
                             onMoved: onDragMoved, onDragEnd: onDragEnd)
             }
             .frame(width: 26, height: 34)
-            .accessibilityLabel("拖动悬浮条")
+            .accessibilityLabel(L.t("拖动悬浮条", "Drag Floating Bar"))
 
             sourceButton
 
@@ -499,15 +500,15 @@ struct FloatingLaunchBar: View {
                         .foregroundStyle(model.capture.microphone ? Theme.ice : Theme.muted)
                 }
                 .buttonStyle(StudioButton(plain: true, height: 32))
-                .help(model.capture.microphone ? "关闭麦克风" : "开启麦克风")
+                .help(model.capture.microphone ? L.t("关闭麦克风", "Mute Microphone") : L.t("开启麦克风", "Turn Microphone On"))
 
                 Menu {
                     Button {
                         model.capture.micDeviceID = nil
                         model.capture.microphone = true
                     } label: {
-                        if model.capture.micDeviceID == nil { Label("系统默认麦克风", systemImage: "checkmark") }
-                        else { Text("系统默认麦克风") }
+                        if model.capture.micDeviceID == nil { Label(L.t("系统默认", "System Default"), systemImage: "checkmark") }
+                        else { Text(L.t("系统默认", "System Default")) }
                     }
                     ForEach(catalog.microphones) { input in
                         Button {
@@ -521,7 +522,7 @@ struct FloatingLaunchBar: View {
                 } label: {
                     Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(Theme.muted)
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("选择麦克风")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L.t("选择麦克风", "Select Microphone"))
             }
 
             Button { model.capture.systemAudio.toggle() } label: {
@@ -531,22 +532,29 @@ struct FloatingLaunchBar: View {
                     .foregroundStyle(model.capture.systemAudio ? Theme.ice : Theme.muted)
             }
             .buttonStyle(StudioButton(plain: true, height: 32))
-            .help(model.capture.systemAudio ? "关闭系统声音" : "开启系统声音")
+            .help(model.capture.systemAudio ? L.t("关闭系统声音", "Mute System Audio") : L.t("开启系统声音", "Record System Audio"))
 
             HUDDragDivider(onMoved: onDragMoved, onDragEnd: onDragEnd)
 
             compactMenu(
-                title: model.capture.countdown == 0 ? "无" : "\(model.capture.countdown)秒",
+                title: model.capture.countdown == 0 ? L.t("无", "Off") : L.t("\(model.capture.countdown) 秒", "\(model.capture.countdown)s"),
                 icon: "timer",
                 selection: $model.capture.countdown,
-                options: [(0, "无倒计时"), (3, "3 秒倒计时"), (5, "5 秒倒计时")]
+                options: [
+                    (0, L.t("无倒计时", "No Countdown")),
+                    (3, L.t("3 秒", "3 Seconds")),
+                    (5, L.t("5 秒", "5 Seconds"))
+                ]
             )
 
             compactMenu(
                 title: "\(model.capture.fps) fps",
                 icon: "film",
                 selection: $model.capture.fps,
-                options: [(60, "60 fps（推荐）"), (30, "30 fps")]
+                options: [
+                    (60, L.t("60 fps（推荐）", "60 fps (Recommended)")),
+                    (30, "30 fps")
+                ]
             )
 
             HUDDragDivider(onMoved: onDragMoved, onDragEnd: onDragEnd)
@@ -554,35 +562,46 @@ struct FloatingLaunchBar: View {
             Button { model.startCurrentCapture(fromFloatingBar: true) } label: {
                 HStack(spacing: 7) {
                     Circle().fill(.white).frame(width: 10, height: 10)
-                    Text("开始录制").font(.system(size: 13, weight: .semibold))
+                    Text(L.t("开始录制", "Record")).font(.system(size: 13, weight: .semibold))
                 }
                 .padding(.horizontal, 6)
             }
             .buttonStyle(StudioButton(highlighted: true, height: 36, radius: 18))
             .shadow(color: Theme.orange.opacity(0.25), radius: 8)
-            .help("开始录制当前选定来源")
+            .help(L.t("开始录制当前画面", "Start recording selected source"))
 
             Menu {
                 Button { model.openStudioWindow() } label: {
-                    Label("打开选源大窗", systemImage: "macwindow.on.rectangle")
+                    Label(L.t("打开主窗口", "Open Main Window"), systemImage: "macwindow.on.rectangle")
                 }
                 Button { model.openDemo() } label: {
-                    Label("打开内置示例工程", systemImage: "play.rectangle")
+                    Label(L.t("试用示例", "Try Demo"), systemImage: "play.rectangle")
                 }
                 Button { model.chooseVideo() } label: {
-                    Label("导入视频进行剪辑…", systemImage: "square.and.arrow.down")
+                    Label(L.t("导入视频…", "Import Video…"), systemImage: "square.and.arrow.down")
                 }
                 Button { model.chooseProject() } label: {
-                    Label("打开已有工程…", systemImage: "folder")
+                    Label(L.t("打开项目…", "Open Project…"), systemImage: "folder")
                 }
                 let recents = AppFiles.recents
                 if !recents.isEmpty {
                     Divider()
-                    Menu("最近工程") {
+                    Menu(L.t("最近打开", "Open Recent")) {
                         ForEach(recents, id: \.path) { url in
                             Button(url.deletingPathExtension().lastPathComponent) {
                                 model.openProject(url)
                             }
+                        }
+                    }
+                }
+                Divider()
+                Menu(L.t("语言 / Language", "Language / 语言")) {
+                    ForEach(AppLanguage.allCases) { option in
+                        Button {
+                            l10n.language = option
+                        } label: {
+                            if l10n.language == option { Label(option.menuTitle, systemImage: "checkmark") }
+                            else { Text(option.menuTitle) }
                         }
                     }
                 }
@@ -594,9 +613,9 @@ struct FloatingLaunchBar: View {
                     .background(.white.opacity(0.06), in: Circle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("工作台 / 示例 / 最近工程")
+            .help(L.t("更多选项", "More Options"))
 
-            SymbolButton(icon: "xmark", title: "隐藏到顶部状态栏") {
+            SymbolButton(icon: "xmark", title: L.t("隐藏悬浮条", "Hide Floating Bar")) {
                 model.hideFloatingLaunchBar()
             }
         }
@@ -616,7 +635,7 @@ struct FloatingLaunchBar: View {
             HStack(spacing: 6) {
                 Image(systemName: model.capture.mode.symbol)
                     .foregroundStyle(needsPerm ? Theme.peach : Theme.ice)
-                Text(needsPerm ? "开启录屏权限" : model.captureSourceName)
+                Text(needsPerm ? L.t("需要录屏权限", "Grant Access") : model.captureSourceName)
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
                     .frame(maxWidth: 124)
@@ -629,7 +648,7 @@ struct FloatingLaunchBar: View {
             .overlay(Capsule().strokeBorder(model.sourcePickerVisible ? Theme.orange.opacity(0.75) : .clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help("预览并切换录屏来源（屏幕 / 窗口 / 区域）")
+        .help(L.t("选择录制画面（全屏 / 窗口 / 区域）", "Choose capture source (Screen / Window / Area)"))
     }
 
     private func compactMenu(title: String, icon: String, selection: Binding<Int>, options: [(Int, String)]) -> some View {
@@ -677,14 +696,14 @@ struct FloatingSourcePickerView: View {
             HStack(spacing: 10) {
                 Segments(
                     value: $model.capture.mode,
-                    choices: SourceMode.allCases.map { ($0, $0.rawValue, $0.symbol) },
+                    choices: SourceMode.allCases.map { ($0, $0.title, $0.symbol) },
                     height: 30
                 )
-                SymbolButton(icon: "arrow.clockwise", title: "刷新屏幕与窗口预览") {
+                SymbolButton(icon: "arrow.clockwise", title: L.t("刷新预览", "Refresh")) {
                     Task { await catalog.reload() }
                 }
                 .disabled(catalog.loading)
-                SymbolButton(icon: "xmark", title: "关闭预览面板", action: close)
+                SymbolButton(icon: "xmark", title: L.t("关闭", "Close"), action: close)
             }
 
             content
@@ -719,20 +738,24 @@ struct FloatingSourcePickerView: View {
                 Image(systemName: "display.badge.checkmark")
                     .font(.system(size: 36))
                     .foregroundStyle(Theme.peach)
-                Text("需要开启「屏幕录制」权限")
+                Text(L.t("开启屏幕录制权限", "Screen Recording Permission"))
                     .font(.system(size: 15, weight: .semibold))
-                Text(catalog.errorMessage ?? "开启后即可实时预览屏幕和窗口画面，并开始 60 fps 录屏。")
+                Text(catalog.errorMessage ?? L.t(
+                    "开启后即可实时预览画面并开始 60 fps 录屏。",
+                    "Allow access to preview your screen and record at 60 fps."
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
                 HStack(spacing: 10) {
-                    Button("开启录屏权限") {
+                    Button(L.t("前往开启", "Open Settings")) {
                         CaptureCatalog.requestScreenCapturePermission()
                         Task { await catalog.reload() }
                     }
                     .buttonStyle(StudioButton(highlighted: true, height: 34, radius: 10))
-                    Button("已开启，刷新预览") {
+                    Button(L.t("已开启，刷新", "Refresh")) {
                         Task { await catalog.reload() }
                     }
                     .buttonStyle(StudioButton(height: 34, radius: 10))
@@ -741,7 +764,7 @@ struct FloatingSourcePickerView: View {
                     close()
                     model.openDemo()
                 } label: {
-                    Text("先打开内置示例工程看看效果 →")
+                    Text(L.t("先试试示例项目 →", "Try the demo project →"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.ice)
                 }
@@ -750,7 +773,7 @@ struct FloatingSourcePickerView: View {
         } else if catalog.loading && !catalog.loadedOnce {
             VStack(spacing: 10) {
                 ProgressView()
-                Text("正在获取屏幕和窗口预览…").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                Text(L.t("正在加载画面预览…", "Loading previews…")).font(.system(size: 12)).foregroundStyle(Theme.muted)
             }
         } else {
             switch mode {
@@ -766,11 +789,11 @@ struct FloatingSourcePickerView: View {
 
     @ViewBuilder private var screenGrid: some View {
         if catalog.displays.isEmpty {
-            emptyState("暂时没有检测到可录制的显示器")
+            emptyState(L.t("没有检测到可用显示器", "No displays found"))
         } else if catalog.displays.count == 1, let item = catalog.displays.first {
             VStack(spacing: 8) {
                 SourceCard(
-                    title: item.name.components(separatedBy: "（").first ?? item.name,
+                    title: item.shortName,
                     size: item.frame.size,
                     icon: nil,
                     symbol: SourceMode.screen.symbol,
@@ -782,7 +805,7 @@ struct FloatingSourcePickerView: View {
                     selectDisplay(item)
                 }
                 .id("picker-display-\(item.id)")
-                Text("点击预览卡片即可选定并关闭")
+                Text(L.t("点击画面选定并关闭", "Click a display to select"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.muted)
             }
@@ -791,7 +814,7 @@ struct FloatingSourcePickerView: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     ForEach(catalog.displays) { item in
                         SourceCard(
-                            title: item.name.components(separatedBy: "（").first ?? item.name,
+                            title: item.shortName,
                             size: item.frame.size,
                             icon: nil,
                             symbol: SourceMode.screen.symbol,
@@ -812,7 +835,7 @@ struct FloatingSourcePickerView: View {
 
     @ViewBuilder private var windowGrid: some View {
         if catalog.windows.isEmpty {
-            emptyState("暂时没有可录制的桌面窗口")
+            emptyState(L.t("没有可录制的桌面窗口", "No recordable windows found"))
         } else {
             VStack(spacing: 8) {
                 ScrollView {
@@ -836,7 +859,9 @@ struct FloatingSourcePickerView: View {
                     .padding(2)
                 }
                 HStack {
-                    Text("共 \(catalog.windows.count) 个窗口 · 点击卡片立即选定")
+                    Text(L.isEnglish
+                         ? "\(catalog.windows.count) \(catalog.windows.count == 1 ? "window" : "windows") · Click to select"
+                         : "共 \(catalog.windows.count) 个窗口 · 点击选定")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.muted)
                     Spacer()
@@ -856,7 +881,7 @@ struct FloatingSourcePickerView: View {
                                 model.capture.displayID = item.id
                                 model.capture.region = nil
                             } label: {
-                                Text(item.name.components(separatedBy: "（").first ?? item.name)
+                                Text(item.shortName)
                                     .font(.system(size: 11.5, weight: active ? .semibold : .regular))
                                     .padding(.horizontal, 10).frame(height: 26)
                                     .background(active ? Theme.orange.opacity(0.22) : .white.opacity(0.06), in: Capsule())
@@ -868,8 +893,9 @@ struct FloatingSourcePickerView: View {
                     }
                 }
                 SourceCard(
-                    title: model.capture.region.map { "已框选区域（\(Int($0.width)) × \(Int($0.height))）" }
-                        ?? (display.name.components(separatedBy: "（").first ?? display.name),
+                    title: model.capture.region.map {
+                        L.t("已框选区域（\(Int($0.width)) × \(Int($0.height))）", "Selected Area (\(Int($0.width)) × \(Int($0.height)))")
+                    } ?? display.shortName,
                     size: display.frame.size,
                     icon: nil,
                     symbol: SourceMode.region.symbol,
@@ -883,18 +909,18 @@ struct FloatingSourcePickerView: View {
                 }
                 .id("picker-region-\(display.id)")
                 HStack(spacing: 10) {
-                    Button(model.capture.region == nil ? "在屏幕上框选区域" : "重新框选区域") {
+                    Button(model.capture.region == nil ? L.t("框选录制区域", "Select Area") : L.t("重新框选", "Reselect Area")) {
                         model.pickRegion(returnToFloatingBar: true)
                     }
                     .buttonStyle(StudioButton(highlighted: true, height: 34, radius: 10))
                     if model.capture.region != nil {
-                        Button("完成") { close() }
+                        Button(L.t("完成", "Done")) { close() }
                             .buttonStyle(StudioButton(height: 34, radius: 10))
                     }
                 }
             }
         } else {
-            emptyState("未检测到可用显示器")
+            emptyState(L.t("没有检测到可用显示器", "No displays found"))
         }
     }
 
@@ -902,7 +928,7 @@ struct FloatingSourcePickerView: View {
         VStack(spacing: 12) {
             Image(systemName: mode.symbol).font(.system(size: 32)).foregroundStyle(Theme.muted)
             Text(text).font(.system(size: 13)).foregroundStyle(Theme.muted)
-            Button("刷新预览") { Task { await catalog.reload() } }
+            Button(L.t("刷新预览", "Refresh")) { Task { await catalog.reload() } }
                 .buttonStyle(StudioButton(height: 32))
         }
     }
@@ -925,6 +951,7 @@ struct FloatingSourcePickerView: View {
 
 private struct RecordingControls: View {
     @ObservedObject var recorder: ScreenRecorder
+    @ObservedObject private var l10n = L10n.shared
     let cancel: () -> Void
     let hideBar: () -> Void
     var onDragMoved: () -> Void = {}
@@ -935,7 +962,7 @@ private struct RecordingControls: View {
                 VStack(spacing: 6) {
                     Text("\(seconds)").font(.system(size: 62, weight: .bold, design: .rounded))
                         .contentTransition(.numericText(countsDown: true))
-                    Button("取消", action: recorder.cancelPending).buttonStyle(StudioButton(plain: true))
+                    Button(L.t("取消", "Cancel"), action: recorder.cancelPending).buttonStyle(StudioButton(plain: true))
                 }.frame(width: 142, height: 142)
             } else {
                 HStack(spacing: 10) {
@@ -944,7 +971,7 @@ private struct RecordingControls: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.muted.opacity(0.75))
                             .allowsHitTesting(false)
-                        HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动录制条",
+                        HUDDragArea(capsuleClip: false, showHandCursor: true, tip: L.t("拖动调整位置", "Drag to move"),
                                     onMoved: onDragMoved, onDragEnd: onDragMoved)
                     }
                     .frame(width: 20, height: 32)
@@ -963,21 +990,21 @@ private struct RecordingControls: View {
                                 }
                             }
                             .allowsHitTesting(false)
-                            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: "按住拖动录制条",
+                            HUDDragArea(capsuleClip: false, showHandCursor: true, tip: L.t("拖动调整位置", "Drag to move"),
                                         onMoved: onDragMoved, onDragEnd: onDragMoved)
                         }
                         .frame(width: 65, height: 32)
-                        Button(action: recorder.stop) { Label("停止并编辑", systemImage: "stop.fill") }
+                        Button(action: recorder.stop) { Label(L.t("停止并编辑", "Stop & Edit"), systemImage: "stop.fill") }
                             .buttonStyle(StudioButton(highlighted: true, height: 32, radius: 16))
-                        SymbolButton(icon: "eye.slash", title: "隐藏浮条（顶部状态栏可随时停止）", action: hideBar)
-                        SymbolButton(icon: "xmark", title: "取消录制，保留原视频", action: cancel)
+                        SymbolButton(icon: "eye.slash", title: L.t("隐藏浮条（顶部状态栏可停止）", "Hide Bar (Stop from Menu Bar)"), action: hideBar)
+                        SymbolButton(icon: "xmark", title: L.t("取消录制（保留原片）", "Cancel (Keep Video)"), action: cancel)
                     case .preparing:
                         ProgressView().controlSize(.small)
-                        Text("准备录制…")
-                        Button("取消", action: recorder.cancelPending).buttonStyle(StudioButton(plain: true))
+                        Text(L.t("准备中…", "Preparing…"))
+                        Button(L.t("取消", "Cancel"), action: recorder.cancelPending).buttonStyle(StudioButton(plain: true))
                     default:
                         ProgressView().controlSize(.small)
-                        Text("保存中…")
+                        Text(L.t("保存中…", "Saving…"))
                     }
                 }
                 .padding(.horizontal, 12).frame(height: 48)

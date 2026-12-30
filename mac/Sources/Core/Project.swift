@@ -4,7 +4,9 @@ enum CameraMode: String, CaseIterable {
     case recordly
     case classic
 
-    var title: String { self == .recordly ? "连续跟镜" : "经典点击放大" }
+    var title: String {
+        self == .recordly ? L.t("连续跟镜", "Smooth Follow") : L.t("经典放大", "Classic Zoom")
+    }
 }
 
 /// 一段手动聚焦：在 [start, end) 原始时间内把镜头锁定到归一化坐标 (x, y)。
@@ -33,9 +35,9 @@ enum ProjectError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable(let m): return "无法读取工程文件：\(m)"
-        case .invalid(let m): return "工程文件格式不正确：\(m)"
-        case .missingInput: return "工程文件缺少必填字段 input（视频路径）。"
+        case .unreadable(let m): return L.t("无法读取项目文件：\(m)", "Could not read project file: \(m)")
+        case .invalid(let m): return L.t("项目文件格式不正确：\(m)", "Invalid project format: \(m)")
+        case .missingInput: return L.t("项目文件缺少视频路径（input）。", "Project file is missing required video path (input).")
         }
     }
 }

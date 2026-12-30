@@ -135,7 +135,8 @@ class NativeExportTests(unittest.TestCase):
         project = self.project("seek", start=0.071, end=7.93, speed=0.9, fps=60, webcam=None)
         reader = self.folder / "chunk-reader"
         run("swiftc", "-parse-as-library", "-swift-version", "5", "-target", "arm64-apple-macos15.0",
-            "-module-cache-path", BUILD / "mac-work/module-cache", ROOT / "mac/Sources/Core/Project.swift",
+            "-module-cache-path", BUILD / "mac-work/module-cache",
+            ROOT / "mac/Sources/Core/L10n.swift", ROOT / "mac/Sources/Core/Project.swift",
             ROOT / "mac/Tools/Export/Media.swift", ROOT / "mac/Tests/ChunkReader.swift", "-o", reader)
         checks = run(reader, project).decode()
         for count in (2, 3, 4):

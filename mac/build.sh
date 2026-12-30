@@ -69,7 +69,7 @@ build_exporter() {
   else
     echo "  未找到 x264 静态库，自动使用 VideoToolbox 硬编"
   fi
-  sources=(mac/Sources/Core/{CameraTrack,Project,Trace}.swift
+  sources=(mac/Sources/Core/{CameraTrack,L10n,Project,Trace}.swift
                  mac/Tools/{NativeExporter,PersonMask}.swift mac/Tools/Export/*.swift)
   swiftc "${COMMON[@]}" "${OPT[@]}" -parse-as-library "${encoder_flags[@]}" "${LOCAL_RPATH[@]}" \
     "${sources[@]}" -o .build/duojing-export
@@ -116,6 +116,9 @@ build_app() {
   cp examples/demo/{project.json,trace.csv,screen.mp4,webcam.mov} "$stage/Contents/Resources/demo/"
   printf 'APPL????' > "$stage/Contents/PkgInfo"
   cp "$WORK/AppIcon.icns" "$stage/Contents/Resources/AppIcon.icns"
+  if [[ -d mac/Resources ]]; then
+    rsync -a mac/Resources/ "$stage/Contents/Resources/"
+  fi
   plutil -lint "$stage/Contents/Info.plist" >/dev/null
 
   # 渲染脚本与引擎库：保持仓库相对布局（Resources/scripts、Resources/.build/*.dylib）

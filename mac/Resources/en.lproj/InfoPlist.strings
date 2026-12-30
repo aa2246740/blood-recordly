@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "metal-rec";
+"CFBundleName" = "metal-rec";
+"NSHumanReadableCopyright" = "metal-rec · Native Apple Silicon screen recorder & auto-zoom studio";
+"NSMicrophoneUsageDescription" = "metal-rec uses your microphone to record narration alongside your screen.";
+"NSScreenCaptureUsageDescription" = "metal-rec needs screen recording access to preview displays and record your screen.";

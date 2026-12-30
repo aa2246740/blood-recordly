@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "metal-rec";
+"CFBundleName" = "metal-rec";
+"NSHumanReadableCopyright" = "metal-rec · Apple Silicon 原生录屏与自动跟镜工作台";
+"NSMicrophoneUsageDescription" = "metal-rec 需要使用麦克风，将你的讲解声音一起录进视频。";
+"NSScreenCaptureUsageDescription" = "metal-rec 需要屏幕录制权限，以实时预览并录制屏幕画面和系统声音。";

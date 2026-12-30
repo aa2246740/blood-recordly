@@ -18,8 +18,8 @@ struct CaptureStudioView: View {
         VStack(spacing: 0) {
             header
             VStack(spacing: 20) {
-                Text("选择录制内容").font(.system(size: 25, weight: .semibold))
-                Segments(value: $model.capture.mode, choices: SourceMode.allCases.map { ($0, $0.rawValue, $0.symbol) }, height: 36)
+                Text(L.t("选择录制画面", "Choose What to Record")).font(.system(size: 25, weight: .semibold))
+                Segments(value: $model.capture.mode, choices: SourceMode.allCases.map { ($0, $0.title, $0.symbol) }, height: 36)
                     .frame(width: 400)
             }
             .padding(.top, 14)
@@ -29,7 +29,7 @@ struct CaptureStudioView: View {
             }
             .padding(.vertical, 22).padding(.horizontal, 50)
             if mode == .region, display != nil {
-                Button(model.capture.region == nil ? "在屏幕上框选区域" : "重新框选", action: pickRegion)
+                Button(model.capture.region == nil ? L.t("框选录制区域", "Select Area") : L.t("重新框选", "Reselect Area"), action: pickRegion)
                     .buttonStyle(StudioButton()).padding(.bottom, 14)
             }
             hud
@@ -60,17 +60,17 @@ struct CaptureStudioView: View {
             Brand()
             Spacer()
             Button { model.showFloatingLaunchBar() } label: {
-                Label("悬浮录制条", systemImage: "menubar.dock.rectangle")
+                Label(L.t("悬浮条", "Floating Bar"), systemImage: "menubar.dock.rectangle")
             }
             .buttonStyle(StudioButton(plain: true))
-            .help("收起大窗口，使用桌面底部悬浮录制条")
-            SymbolButton(icon: "arrow.clockwise", title: "刷新来源") { Task { await catalog.reload() } }
-            Button { recent.toggle() } label: { Label("最近工程", systemImage: "clock.arrow.circlepath") }
+            .help(L.t("收起主窗口，切到桌面悬浮条", "Hide main window and use floating bar"))
+            SymbolButton(icon: "arrow.clockwise", title: L.t("刷新预览", "Refresh")) { Task { await catalog.reload() } }
+            Button { recent.toggle() } label: { Label(L.t("最近打开", "Recent"), systemImage: "clock.arrow.circlepath") }
                 .buttonStyle(StudioButton(plain: true))
                 .popover(isPresented: $recent, arrowEdge: .bottom) {
                     RecentProjects(model: model, presented: $recent)
                 }
-            Button(action: model.chooseProject) { Label("打开工程", systemImage: "folder") }
+            Button(action: model.chooseProject) { Label(L.t("打开项目", "Open Project"), systemImage: "folder") }
                 .buttonStyle(StudioButton())
         }
         .padding(.leading, 92).padding(.trailing, 22).frame(height: 58)
@@ -83,11 +83,11 @@ struct CaptureStudioView: View {
                 Image(systemName: "display.badge.checkmark").font(.system(size: 44)).foregroundStyle(Theme.ice)
                 Text(message).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                 HStack(spacing: 10) {
-                    Button("开启录屏权限") {
+                    Button(L.t("前往开启", "Open Settings")) {
                         CaptureCatalog.requestScreenCapturePermission()
                         Task { await catalog.reload() }
                     }.buttonStyle(StudioButton(highlighted: true, height: 34))
-                    Button("已开启，刷新") {
+                    Button(L.t("已开启，刷新", "Refresh")) {
                         Task { await catalog.reload() }
                     }.buttonStyle(StudioButton(height: 34))
                 }
@@ -95,7 +95,8 @@ struct CaptureStudioView: View {
         } else if catalog.loading && !catalog.loadedOnce {
             ProgressView()
         } else if (mode == .window ? catalog.windows.isEmpty : catalog.displays.isEmpty) {
-            Text("暂时没有可录制的\(mode == .window ? "窗口" : "屏幕")").foregroundStyle(Theme.muted)
+            Text(mode == .window ? L.t("没有可录制的桌面窗口", "No recordable windows") : L.t("没有检测到可用显示器", "No displays found"))
+                .foregroundStyle(Theme.muted)
         } else if single {
             sourceCards(large: true)
                 .frame(width: max(180, min(available.width, 740, (available.height - 58) * 1.65)))
@@ -121,7 +122,7 @@ struct CaptureStudioView: View {
         } else {
             ForEach(catalog.displays) { item in
                 let regionOverlay = (mode == .region && item.id == display?.id) ? model.capture.region : nil
-                SourceCard(title: item.name.components(separatedBy: "（").first ?? item.name,
+                SourceCard(title: item.shortName,
                            size: item.frame.size, icon: nil, symbol: mode.symbol,
                            selected: item.id == display?.id, large: large,
                            highlightRegion: regionOverlay, filter: {
@@ -146,16 +147,16 @@ struct CaptureStudioView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(SourceMode.allCases, id: \.self) { option in
                         Button { model.capture.mode = option; sourceList = false } label: {
-                            Label(option.rawValue, systemImage: option.symbol).frame(width: 116, alignment: .leading)
+                            Label(option.title, systemImage: option.symbol).frame(width: 116, alignment: .leading)
                         }.buttonStyle(StudioButton(plain: true))
                     }
                 }.padding(8)
             }
             Theme.separator.frame(height: 25)
             HStack(spacing: 0) {
-                audioButton("麦克风", enabled: $model.capture.microphone, on: "mic.fill", off: "mic.slash")
+                audioButton(L.t("麦克风", "Microphone"), enabled: $model.capture.microphone, on: "mic.fill", off: "mic.slash")
                 Menu {
-                    Button("系统默认") { model.capture.micDeviceID = nil; model.capture.microphone = true }
+                    Button(L.t("系统默认", "System Default")) { model.capture.micDeviceID = nil; model.capture.microphone = true }
                     ForEach(catalog.microphones) { input in
                         Button {
                             model.capture.micDeviceID = input.id
@@ -166,22 +167,23 @@ struct CaptureStudioView: View {
                         }
                     }
                 } label: { Image(systemName: "chevron.down").font(.system(size: 10)) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("选择麦克风")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L.t("选择麦克风", "Select Microphone"))
             }
-            audioButton("系统声音", enabled: $model.capture.systemAudio, on: "speaker.wave.2.fill", off: "speaker.slash")
+            audioButton(L.t("系统声音", "System Audio"), enabled: $model.capture.systemAudio, on: "speaker.wave.2.fill", off: "speaker.slash")
             Theme.separator.frame(height: 25)
-            menu(title: model.capture.countdown == 0 ? "无" : "\(model.capture.countdown) 秒", icon: "timer", selection: $model.capture.countdown,
-                 options: [(0, "无倒计时"), (3, "3 秒"), (5, "5 秒")])
+            menu(title: model.capture.countdown == 0 ? L.t("无", "Off") : L.t("\(model.capture.countdown) 秒", "\(model.capture.countdown)s"),
+                 icon: "timer", selection: $model.capture.countdown,
+                 options: [(0, L.t("无倒计时", "No Countdown")), (3, L.t("3 秒", "3 Seconds")), (5, L.t("5 秒", "5 Seconds"))])
             menu(title: "\(model.capture.fps) fps", icon: "film", selection: $model.capture.fps, options: [(60, "60 fps"), (30, "30 fps")])
             Theme.separator.frame(height: 25)
-            Button(action: model.chooseVideo) { Label("导入视频", systemImage: "square.and.arrow.down") }
+            Button(action: model.chooseVideo) { Label(L.t("导入视频", "Import"), systemImage: "square.and.arrow.down") }
                 .buttonStyle(StudioButton(plain: true))
-            Button(action: model.openDemo) { Label("打开示例", systemImage: "play.rectangle") }
+            Button(action: model.openDemo) { Label(L.t("试用示例", "Demo"), systemImage: "play.rectangle") }
                 .buttonStyle(StudioButton(plain: true))
             Button(action: start) {
                 HStack(spacing: 8) {
                     Circle().fill(.white).frame(width: 12, height: 12)
-                    Text("开始录制").font(.system(size: 14, weight: .semibold))
+                    Text(L.t("开始录制", "Record")).font(.system(size: 14, weight: .semibold))
                 }.padding(.horizontal, 8)
             }
             .buttonStyle(StudioButton(highlighted: true, height: 42, radius: 24))
@@ -202,7 +204,8 @@ struct CaptureStudioView: View {
                 .frame(width: 23)
                 .foregroundStyle(enabled.wrappedValue ? Theme.ice : Theme.muted)
         }.buttonStyle(StudioButton(plain: true, height: 36))
-            .help((enabled.wrappedValue ? "关闭" : "打开") + title).accessibilityLabel(title)
+            .help(L.t((enabled.wrappedValue ? "关闭" : "开启") + title, (enabled.wrappedValue ? "Mute " : "Enable ") + title))
+            .accessibilityLabel(title)
     }
 
     private func menu(title: String, icon: String, selection: Binding<Int>, options: [(Int, String)]) -> some View {
@@ -275,7 +278,7 @@ struct SourceCard: View {
                                 }
                             }
                     } else if unavailable {
-                        Label("预览暂不可用", systemImage: symbol)
+                        Label(L.t("预览暂不可用", "Preview unavailable"), systemImage: symbol)
                             .font(.system(size: compact ? 11.5 : 13))
                             .foregroundStyle(Theme.muted)
                     } else { ProgressView().controlSize(.small) }
@@ -332,8 +335,10 @@ private struct RecentProjects: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("最近工程").fontWeight(.semibold)
-            if AppFiles.recents.isEmpty { Text("打开或保存的工程会出现在这里。").foregroundStyle(Theme.muted) }
+            Text(L.t("最近打开", "Recent Projects")).fontWeight(.semibold)
+            if AppFiles.recents.isEmpty {
+                Text(L.t("打开或保存的项目会显示在这里。", "Projects you open or save appear here.")).foregroundStyle(Theme.muted)
+            }
             ForEach(AppFiles.recents, id: \.path) { url in
                 Button {
                     presented = false

@@ -37,7 +37,12 @@ final class ScreenRecorder: NSObject, ObservableObject {
             do {
                 if req.microphone {
                     let granted = await AVCaptureDevice.requestAccess(for: .audio)
-                    if !granted { throw StudioError(message: "未获得麦克风权限。可在「系统设置 → 隐私与安全性 → 麦克风」中允许「metal-rec」，或关闭麦克风录制。") }
+                    if !granted {
+                        throw StudioError(message: L.t(
+                            "未获得麦克风权限。请在「系统设置 → 隐私与安全性 → 麦克风」中允许 metal-rec，或关闭麦克风。",
+                            "Microphone access denied. Enable metal-rec in System Settings → Privacy & Security → Microphone, or mute the microphone."
+                        ))
+                    }
                 }
                 try await self.prepare(req)
                 for n in stride(from: countdown, to: 0, by: -1) {
@@ -86,7 +91,9 @@ final class ScreenRecorder: NSObject, ObservableObject {
         case .region(let d, let r):
             filter = SCContentFilter(display: d.display, excludingApplications: ownApp.map { [$0] } ?? [], exceptingWindows: [])
             let local = r.intersection(CGRect(origin: .zero, size: d.frame.size))
-            guard local.width >= 16, local.height >= 16 else { throw StudioError(message: "选定区域太小，请重新框选。") }
+            guard local.width >= 16, local.height >= 16 else {
+                throw StudioError(message: L.t("选定区域太小，请重新框选。", "Selected area is too small. Please drag a larger region."))
+            }
             config.sourceRect = local
             rect = local.offsetBy(dx: d.frame.minX, dy: d.frame.minY)
         case .window(let w):
@@ -148,13 +155,13 @@ final class ScreenRecorder: NSObject, ObservableObject {
     }
 
     private func begin() async throws {
-        guard let stream else { throw StudioError(message: "录制尚未准备好。") }
+        guard let stream else { throw StudioError(message: L.t("录制尚未准备好。", "Recorder is not ready yet.")) }
         telemetry?.start()
         do {
             try await stream.startCapture()
         } catch {
             telemetry?.stop()
-            throw StudioError(message: "无法开始录制：\(error.localizedDescription)")
+            throw StudioError(message: L.t("无法开始录制：\(error.localizedDescription)", "Could not start recording: \(error.localizedDescription)"))
         }
         startedAt = Date()
         phase = .recording

@@ -8,9 +8,17 @@ enum AppScreen { case record, editor }
 enum InspectorTab { case appearance, motion, captions }
 
 enum SourceMode: String, CaseIterable {
-    case screen = "整个屏幕"
-    case window = "单个窗口"
-    case region = "自选区域"
+    case screen
+    case window
+    case region
+
+    var title: String {
+        switch self {
+        case .screen: return L.t("全屏", "Screen")
+        case .window: return L.t("窗口", "Window")
+        case .region: return L.t("框选区域", "Area")
+        }
+    }
 
     var symbol: String {
         switch self {
@@ -92,6 +100,7 @@ final class AppModel: ObservableObject {
     private var exporter: ProcessRunner?
     private var recorderObservation: AnyCancellable?
     private var catalogObservation: AnyCancellable?
+    private var languageObservation: AnyCancellable?
 
     init() {
         // 菜单和窗口直接读取录制器的当前状态，无需维护第二份标记。
@@ -119,6 +128,18 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+        languageObservation = L10n.shared.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.objectWillChange.send()
+            if self.floatingBarVisible && !self.recorder.isActive {
+                DispatchQueue.main.async {
+                    self.hud.refreshLaunchBarSize()
+                    if self.sourcePickerVisible {
+                        self.hud.refreshSourcePickerLayout()
+                    }
+                }
+            }
+        }
     }
 
     var selectedDisplay: CaptureCatalog.DisplayOption? {
@@ -142,12 +163,12 @@ final class AppModel: ObservableObject {
     var captureSourceName: String {
         switch capture.mode {
         case .screen:
-            return selectedDisplay?.name.components(separatedBy: "（").first ?? SourceMode.screen.rawValue
+            return selectedDisplay?.shortName ?? SourceMode.screen.title
         case .window:
             if let win = selectedWindow { return win.appName }
-            return SourceMode.window.rawValue
+            return SourceMode.window.title
         case .region:
-            return capture.region.map { "\(Int($0.width)) × \(Int($0.height))" } ?? SourceMode.region.rawValue
+            return capture.region.map { "\(Int($0.width)) × \(Int($0.height))" } ?? SourceMode.region.title
         }
     }
 
@@ -156,10 +177,15 @@ final class AppModel: ObservableObject {
     var caption: Caption? { project?.captions.first { $0.id == selection } }
     var title: String {
         if project?.inputURL.lastPathComponent == "screen.mp4",
-           project?.inputURL.deletingLastPathComponent().lastPathComponent == "demo" { return "示例工程" }
-        guard let file = projectURL else { return project?.inputURL.deletingPathExtension().lastPathComponent ?? "未命名" }
+           project?.inputURL.deletingLastPathComponent().lastPathComponent == "demo" ||
+           project?.inputURL.deletingLastPathComponent().lastPathComponent == "示例工程" {
+            return L.t("示例项目", "Demo Project")
+        }
+        guard let file = projectURL else {
+            return project?.inputURL.deletingPathExtension().lastPathComponent ?? L.t("未命名", "Untitled")
+        }
         let name = file.deletingPathExtension().lastPathComponent
-        return ["project", "工程"].contains(name) ? file.deletingLastPathComponent().lastPathComponent : name
+        return ["project", "工程", "项目"].contains(name) ? file.deletingLastPathComponent().lastPathComponent : name
     }
 
     func beginEdit() { editing = true }
@@ -222,7 +248,7 @@ final class AppModel: ObservableObject {
         let end = min(clipEnd, start + (caption ? 2 : 1.5))
         playback.seek(start)
         if caption {
-            let block = Caption(start: start, end: end, text: "新字幕")
+            let block = Caption(start: start, end: end, text: L.t("新字幕", "New Caption"))
             edit { $0.captions.append(block) }
             selection = block.id
             tab = .captions
@@ -255,11 +281,11 @@ final class AppModel: ObservableObject {
         guard dirty, let project else { return true }
         let prompt = NSAlert()
         let name = projectURL?.lastPathComponent ?? project.inputURL.lastPathComponent
-        prompt.messageText = "要保存对「\(name)」的修改吗？"
-        prompt.informativeText = "放弃后，这次修改将无法恢复。"
-        prompt.addButton(withTitle: "保存")
-        prompt.addButton(withTitle: "放弃修改").hasDestructiveAction = true
-        prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        prompt.messageText = L.t("要保存对「\(name)」的修改吗？", "Save changes to \"\(name)\"?")
+        prompt.informativeText = L.t("放弃后，这次修改将无法恢复。", "Your unsaved changes will be lost.")
+        prompt.addButton(withTitle: L.t("保存", "Save"))
+        prompt.addButton(withTitle: L.t("不保存", "Don't Save")).hasDestructiveAction = true
+        prompt.addButton(withTitle: L.t("取消", "Cancel")).keyEquivalent = "\u{1b}"
         switch prompt.runModal() {
         case .alertFirstButtonReturn:
             save()
@@ -364,7 +390,10 @@ final class AppModel: ObservableObject {
             sourceFPS = info.fps
             trace = samples
             if info.duration <= 0 || info.size == .zero {
-                previewError = "无法播放「\(incoming.inputURL.lastPathComponent)」，请确认原视频还在。"
+                previewError = L.t(
+                    "无法播放「\(incoming.inputURL.lastPathComponent)」，请确认原视频还在。",
+                    "Cannot play \"\(incoming.inputURL.lastPathComponent)\". Check that the source file still exists."
+                )
                 return
             }
             playback.configure(project, duration: info.duration)
@@ -402,7 +431,7 @@ final class AppModel: ObservableObject {
             dirty = false
             AppFiles.noteRecent(dest)
         } catch {
-            alert = "保存失败：\(error.localizedDescription)"
+            alert = L.t("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
         }
     }
 
@@ -410,9 +439,9 @@ final class AppModel: ObservableObject {
         guard project != nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.duojing]
-        panel.nameFieldStringValue = projectURL?.lastPathComponent ?? "未命名.duojing"
+        panel.nameFieldStringValue = projectURL?.lastPathComponent ?? L.t("未命名.duojing", "Untitled.duojing")
         panel.canCreateDirectories = true
-        panel.title = "保存工程"
+        panel.title = L.t("保存项目", "Save Project")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var dest = url
         if dest.pathExtension.lowercased() != "duojing" {
@@ -441,7 +470,7 @@ final class AppModel: ObservableObject {
         guard var project, exporter == nil else { return }
         let originals = [project.inputURL, project.webcamURL, project.traceURL, project.wallpaperURL, projectURL]
         guard !originals.contains(where: { $0?.standardizedFileURL == destination.standardizedFileURL }) else {
-            exportPhase = .failed("请换个文件名，以免覆盖原素材。")
+            exportPhase = .failed(L.t("请换个文件名，以免覆盖原素材。", "Choose a different file name to avoid overwriting source media."))
             return
         }
         project.webcamURL = project.activeWebcam
@@ -544,7 +573,7 @@ final class AppModel: ObservableObject {
                 if returnToFloatingBar {
                     showSourcePicker(mode: .region)
                 } else {
-                    alert = catalog.errorMessage ?? "未检测到可用显示器，请先允许屏幕录制权限。"
+                    alert = catalog.errorMessage ?? L.t("未检测到可用显示器，请先开启屏幕录制权限。", "No display available. Please allow Screen Recording access.")
                 }
                 return
             }
@@ -580,7 +609,7 @@ final class AppModel: ObservableObject {
                     // 主窗口此时是隐藏的，不要把 alert 埋在主窗口里静默失败；直接弹出带权限/选源预览的悬浮面板。
                     showSourcePicker()
                 } else {
-                    alert = catalog.errorMessage ?? "请先选择要录制的屏幕、窗口或区域。"
+                    alert = catalog.errorMessage ?? L.t("请先选择要录制的屏幕、窗口或区域。", "Please choose a display, window, or area to record.")
                     revealWindow?()
                 }
                 return
@@ -624,7 +653,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.title = "打开视频"
+        panel.title = L.t("导入视频", "Import Video")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         openVideo(url)
     }
@@ -633,7 +662,7 @@ final class AppModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.duojing, .json]
         panel.allowsMultipleSelection = false
-        panel.title = "打开工程"
+        panel.title = L.t("打开项目", "Open Project")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         openProject(url)
     }

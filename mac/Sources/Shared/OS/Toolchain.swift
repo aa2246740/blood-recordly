@@ -56,22 +56,24 @@ struct Toolchain: Equatable {
 
     func issues(for engine: RenderEngine, format: OutputFormat) -> [String] {
         if engine == .metal && format == .mp4 {
-            if nativeExporter == nil || rustLibrary == nil { return ["极速硬件导出器或运镜库缺失，请重新构建应用。"] }
+            if nativeExporter == nil || rustLibrary == nil {
+                return [L.t("硬件导出器或运镜库缺失，请重新构建应用。", "Hardware exporter or camera library is missing. Please rebuild the app.")]
+            }
             return []
         }
         let selected: RenderEngine = engine == .metal ? .rust : engine
         var issues = externalIssues
-        if selected == .rust && rustLibrary == nil { issues.append("缺少 Rust 引擎库") }
-        if selected == .blood && bloodLibrary == nil { issues.append("缺少 Blood 引擎库") }
+        if selected == .rust && rustLibrary == nil { issues.append(L.t("缺少 Rust 引擎库", "Missing Rust engine library")) }
+        if selected == .blood && bloodLibrary == nil { issues.append(L.t("缺少 Blood 引擎库", "Missing Blood engine library")) }
         return issues
     }
 
     private var externalIssues: [String] {
         var out: [String] = []
-        if python == nil { out.append("未找到 python3（建议 brew install python）") }
-        if ffmpeg == nil { out.append("未找到 ffmpeg（brew install ffmpeg）") }
-        if ffprobe == nil { out.append("未找到 ffprobe（随 ffmpeg 一起安装）") }
-        if studioRoot == nil { out.append("未找到渲染脚本 scripts/studio.py") }
+        if python == nil { out.append(L.t("未找到 python3（brew install python）", "Missing python3 (brew install python)")) }
+        if ffmpeg == nil { out.append(L.t("未找到 ffmpeg（brew install ffmpeg）", "Missing ffmpeg (brew install ffmpeg)")) }
+        if ffprobe == nil { out.append(L.t("未找到 ffprobe（随 ffmpeg 安装）", "Missing ffprobe (bundled with ffmpeg)")) }
+        if studioRoot == nil { out.append(L.t("未找到渲染脚本 scripts/studio.py", "Missing scripts/studio.py")) }
         return out
     }
 
